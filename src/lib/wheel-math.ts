@@ -26,6 +26,37 @@ export const CLICKER_L = 52;
 /** Degrees before a name-dot’s centre where the clicker still reads as that name. */
 export const KISS_DEG = 7;
 
+/** Kiss band shrinks on crowded wheels so it stays inside one wedge. */
+export function kissBandDeg(count: number) {
+  const step = 360 / Math.max(1, count);
+  return Math.min(KISS_DEG, step * 0.35);
+}
+
+export function wheelSliceFontSize(sliceCount: number) {
+  const n = Math.max(1, sliceCount);
+  if (n <= 6) return 25;
+  if (n <= 10) return 22;
+  if (n <= 14) return 19;
+  if (n <= 20) return 15;
+  if (n <= 28) return 12;
+  return 10;
+}
+
+export const WHEEL_SLICE_R = 198;
+
+/** One pie wedge; a single 360° slice becomes a full disc (SVG zero-length arcs draw nothing). */
+export function wheelSlicePath(startDeg: number, stepDeg: number, r = WHEEL_SLICE_R): string {
+  const cx = WHEEL_CX;
+  const cy = WHEEL_CY;
+  if (stepDeg >= 359.999) {
+    return `M${cx} ${cy} m0 -${r} a${r} ${r} 0 1 1 0 ${r * 2} a${r} ${r} 0 1 1 0 -${r * 2} z`;
+  }
+  const [x1, y1] = polar(cx, cy, r, startDeg);
+  const [x2, y2] = polar(cx, cy, r, startDeg + stepDeg);
+  const large = stepDeg > 180 ? 1 : 0;
+  return `M${cx} ${cy} L${x1} ${y1} A${r} ${r} 0 ${large} 1 ${x2} ${y2} Z`;
+}
+
 /**
  * Clockwise wheel: at 3 o’clock the dots travel down.
  * Negative CSS rotate on the left-pointing flapper drops the tip with them.
@@ -56,7 +87,8 @@ export function winnerIndex(angle: number, count: number) {
   const step = 360 / n;
   const local = pointerLocal(angle);
   const d = pegOffsetLocal(angle, count);
-  if (d < 0 && d >= -KISS_DEG) {
+  const kiss = kissBandDeg(n);
+  if (d < 0 && d >= -kiss) {
     return (Math.floor(local / step) + 1) % n;
   }
   return Math.min(n - 1, Math.floor(local / step));
@@ -79,17 +111,18 @@ export function pointerDeflection(angle: number, pegs: number) {
   let d = pointerLocal(angle) % step;
   if (d > step / 2) d -= step;
 
+  const kiss = kissBandDeg(p);
   const approach = Math.min(11, step * 0.4);
   const release = Math.min(5, step * 0.16);
 
   if (d >= 0) {
     if (d > approach) return 0;
-    if (d >= KISS_DEG) {
-      const t = (approach - d) / (approach - KISS_DEG);
+    if (d >= kiss) {
+      const t = (approach - d) / (approach - kiss);
       const s = t * t * (3 - 2 * t);
       return TIP_DOWN * s;
     }
-    const t = d / KISS_DEG;
+    const t = d / kiss;
     return TIP_DOWN * (0.72 + 0.28 * t);
   }
 
@@ -110,25 +143,58 @@ export function spinDelta(fromAngle: number, targetIndex: number, count: number)
   return spinPlan(fromAngle, targetIndex, count).extra;
 }
 
-export function spinPlan(fromAngle: number, targetIndex: number, count: number): SpinPlan {
+function clampSpinSeconds(sec: number) {
+  return Math.min(12, Math.max(2, sec));
+}
+
+function spinPlanCore(
+  fromAngle: number,
+  targetIndex: number,
+  count: number,
+  durationSec: number,
+  /** Timed classroom spins must rest on the chosen slice — no near-miss crawl. */
+  precise = false,
+): SpinPlan {
   const n = Math.max(1, count);
+  const sec = clampSpinSeconds(durationSec);
   const step = 360 / n;
   const sliceStart = targetIndex * step;
   const sliceEnd = sliceStart + step;
-  const nearMiss = n > 1 && Math.random() < 0.55;
+  const nearMiss = !precise && n > 1 && Math.random() < 0.55;
   const willCross = nearMiss && Math.random() < 0.48;
+  const kiss = kissBandDeg(n);
   const restLocal = nearMiss
-    ? sliceEnd - KISS_DEG
+    ? sliceEnd - kiss
     : sliceStart + step * (0.22 + Math.random() * 0.52);
   const landingMod = (90 - restLocal + 360) % 360;
   const fromMod = ((fromAngle % 360) + 360) % 360;
   let delta = landingMod - fromMod;
   if (delta < 0) delta += 360;
-  const turns = 5 + Math.floor(Math.random() * 4);
+  const minTurns = Math.min(10, Math.max(3, Math.round(2 + sec * 0.55)));
+  const turns = minTurns + Math.floor(Math.random() * 3);
   const extra = turns * 360 + delta;
-  const overshoot = willCross ? KISS_DEG + 2.4 + Math.random() * 1.6 : 0;
-  const duration = nearMiss ? 7200 + Math.random() * 2000 : 4300 + Math.random() * 1500;
-  return { extra, duration, overshoot, crawl: nearMiss };
+  const overshoot = precise ? 0 : willCross ? kiss + 2.4 + Math.random() * 1.6 : 0;
+  return { extra, duration: sec * 1000, overshoot, crawl: precise ? false : nearMiss };
+}
+
+export function spinPlan(fromAngle: number, targetIndex: number, count: number): SpinPlan {
+  const sec = 4.5 + Math.random() * 2;
+  return spinPlanCore(fromAngle, targetIndex, count, sec);
+}
+
+/** Teacher-timed spin: random fair slice, enough full turns for the chosen duration. */
+export function spinPlanForDuration(
+  fromAngle: number,
+  targetIndex: number,
+  count: number,
+  durationSec: number,
+): SpinPlan {
+  return spinPlanCore(fromAngle, targetIndex, count, durationSec, true);
+}
+
+/** Final resting angle after a completed spin plan. */
+export function spinRestAngle(fromAngle: number, plan: SpinPlan) {
+  return spinSample(1, fromAngle, plan.extra, plan.overshoot, plan.crawl);
 }
 
 /** Progress 0–1. One motion to the end — no stop-then-restart, no bounce-back. */
@@ -175,12 +241,13 @@ function tipCssDeg(tx: number, ty: number) {
 export function clickerContactDeg(angleDeg: number, pegs: number, dir: number) {
   const n = Math.max(1, pegs);
   const step = 360 / n;
+  const contactWindow = Math.min(16, step * 1.5);
   const wantDown = dir >= 0;
   let best: number | null = null;
 
   for (let i = 0; i < n; i++) {
     const fromThree = wrapSignedDeg(i * step + angleDeg - 90);
-    if (Math.abs(fromThree) > 16) continue;
+    if (Math.abs(fromThree) > contactWindow) continue;
 
     const [px, py] = polar(WHEEL_CX, WHEEL_CY, PEG_PATH_R, i * step + angleDeg);
     const dx = px - CLICKER_HX;
@@ -226,7 +293,7 @@ export function clickerSweepDeg(
   toDeg: number,
   pegs: number,
   dir: number,
-): { now: number | null; peak: number | null; hits: number } {
+): { now: number | null; peak: number | null; hits: number; hitFractions: number[] } {
   const now = clickerContactDeg(toDeg, pegs, dir);
   let sweep = toDeg - fromDeg;
   if (dir >= 0 && sweep < 0) sweep += 360;
@@ -236,6 +303,7 @@ export function clickerSweepDeg(
   const wantDown = dir >= 0;
   let peak: number | null = null;
   let hits = 0;
+  const hitFractions: number[] = [];
   let touching = false;
   for (let i = 0; i <= steps; i++) {
     const pose = clickerContactDeg(fromDeg + (sweep * i) / steps, pegs, dir);
@@ -245,11 +313,12 @@ export function clickerSweepDeg(
     }
     if (!touching) {
       hits += 1;
+      hitFractions.push(i / steps);
       touching = true;
     }
     peak = peak === null ? pose : wantDown ? Math.min(peak, pose) : Math.max(peak, pose);
   }
-  return { now, peak, hits };
+  return { now, peak, hits, hitFractions };
 }
 
 export function formatClock(seconds: number) {

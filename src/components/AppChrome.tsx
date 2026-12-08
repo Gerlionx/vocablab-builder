@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { VocabLabLogo } from "@/components/VocabLabLogo";
 import { logoutFn } from "@/lib/api/auth";
-import { endTeacherSession } from "@/lib/teacher-session";
+import { logOutTeacherSession } from "@/lib/teacher-session";
 
 export function AppChrome({ children }: { children: ReactNode }) {
   return (
@@ -135,7 +135,7 @@ export function TopBar() {
                 to="/"
                 onClick={() => {
                   void logoutFn();
-                  endTeacherSession();
+                  logOutTeacherSession();
                   setOpen(false);
                 }}
                 className="vocablab-teacher-menu-item is-danger"

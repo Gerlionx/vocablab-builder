@@ -10,12 +10,14 @@ import {
   lastWheelLessonId,
   lessonToSettings,
   listWheelLessons,
+  readUnownedWheelLessons,
   rememberWheelLessonId,
   suggestLessonTitle,
   tidyLessonTitle,
   upsertWheelLesson,
   type WheelLesson,
 } from "./wheel-lessons.ts";
+import { setLessonCacheOwner } from "./lesson-cache-scope.ts";
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -38,6 +40,7 @@ function memoryStorage() {
 beforeEach(() => {
   (globalThis as { localStorage?: Storage }).localStorage = memoryStorage() as unknown as Storage;
   (globalThis as { window?: unknown }).window = globalThis;
+  setLessonCacheOwner("teacher-a");
 });
 
 describe("lesson titles", () => {
@@ -115,7 +118,13 @@ describe("wheel lessons storage", () => {
       secondsPerTeam: 80,
       bufferSeconds: 12,
       skipPenaltySeconds: 3,
+      spinSeconds: 4,
       askDirection: "english",
+      maxWrongGuesses: 6,
+      basePoints: 4,
+      penaltyPerWrong: 1,
+      hangmanGallowsStyle: "classic",
+      removeFromWheelAfterTurn: false,
     });
     assert.match(describeLesson(lesson), /Time bank/);
   });
@@ -130,7 +139,18 @@ describe("wheel lessons storage", () => {
     assert.equal(lastWheelLessonId(), b.id);
   });
 
-  it("migrates legacy setup keys once", () => {
+  it("keeps each account's browser copy separate", () => {
+    upsertWheelLesson({ ...blankLessonDraft(), title: "Dorina's lesson" });
+    setLessonCacheOwner("teacher-b");
+    assert.deepEqual(listWheelLessons(), []);
+    assert.equal(lastWheelLessonId(), null);
+    setLessonCacheOwner(null);
+    assert.deepEqual(listWheelLessons(), []);
+    setLessonCacheOwner("teacher-a");
+    assert.equal(listWheelLessons()[0]?.title, "Dorina's lesson");
+  });
+
+  it("reads lessons cached before accounts had their own copy", () => {
     localStorage.setItem(
       "vocablab.wheelSetups.v1",
       JSON.stringify([
@@ -145,11 +165,11 @@ describe("wheel lessons storage", () => {
         },
       ]),
     );
-    const list = listWheelLessons();
+    assert.deepEqual(listWheelLessons(), []);
+    const list = readUnownedWheelLessons();
     assert.equal(list.length, 1);
     assert.equal(list[0]?.id, "legacy1");
     assert.equal(list[0]?.gameMode, "basic");
     assert.equal(list[0]?.years[0], "Year 8");
-    assert.equal(localStorage.getItem("vocablab.wheelSetups.v1"), null);
   });
 });

@@ -10,6 +10,7 @@ import {
   normaliseWheelGameMode,
   type WheelGameModeId,
 } from "./wheel-modes.ts";
+import { ownedLessonKey } from "./lesson-cache-scope.ts";
 
 /**
  * Saved Wheel lessons — vocab + play mode only.
@@ -47,6 +48,10 @@ export type WheelLesson = {
   secondsPerTeam: number;
   bufferSeconds: number;
   skipPenaltySeconds: number;
+  /** Hangman mode only. */
+  maxWrongGuesses?: number;
+  basePoints?: number;
+  penaltyPerWrong?: number;
 };
 
 function newId() {
@@ -144,7 +149,15 @@ export function lessonToSettings(lesson: WheelLesson): WheelSettings {
     bufferSeconds: lesson.bufferSeconds ?? DEFAULT_WHEEL_SETTINGS.bufferSeconds,
     skipPenaltySeconds:
       lesson.skipPenaltySeconds ?? DEFAULT_WHEEL_SETTINGS.skipPenaltySeconds,
+    spinSeconds: DEFAULT_WHEEL_SETTINGS.spinSeconds,
     askDirection: lesson.askDirection,
+    maxWrongGuesses:
+      lesson.maxWrongGuesses ?? DEFAULT_WHEEL_SETTINGS.maxWrongGuesses,
+    basePoints: lesson.basePoints ?? lesson.pointsCorrect ?? DEFAULT_WHEEL_SETTINGS.basePoints,
+    penaltyPerWrong:
+      lesson.penaltyPerWrong ?? DEFAULT_WHEEL_SETTINGS.penaltyPerWrong,
+    hangmanGallowsStyle: DEFAULT_WHEEL_SETTINGS.hangmanGallowsStyle,
+    removeFromWheelAfterTurn: DEFAULT_WHEEL_SETTINGS.removeFromWheelAfterTurn,
   };
 }
 
@@ -157,61 +170,56 @@ export function describeLesson(
   return describeWheelGameMode(lesson.gameMode ?? DEFAULT_WHEEL_GAME_MODE, lesson);
 }
 
-function scrubLegacy() {
-  if (typeof window === "undefined") return;
-  for (const key of LEGACY_KEYS) localStorage.removeItem(key);
-}
-
-function migrateLegacy(): WheelLesson[] {
-  if (typeof window === "undefined") return [];
-  for (const key of LEGACY_KEYS) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) continue;
-      return parsed.map(normaliseLesson).filter((s): s is WheelLesson => s !== null);
-    } catch {
-      /* next */
-    }
-  }
-  return [];
-}
-
-export function listWheelLessons(): WheelLesson[] {
-  if (typeof window === "undefined") return [];
+function parseLessonList(raw: string | null): WheelLesson[] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(LIST_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      const list = parsed.map(normaliseLesson).filter((s): s is WheelLesson => s !== null);
-      writeList(list);
-      scrubLegacy();
-      return list;
-    }
-    const legacy = migrateLegacy();
-    scrubLegacy();
-    if (legacy.length) writeList(legacy);
-    return legacy;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(normaliseLesson).filter((s): s is WheelLesson => s !== null);
   } catch {
     return [];
   }
 }
 
+/** Lessons cached on this browser before caches were filed per account (owner unknown). */
+export function readUnownedWheelLessons(): WheelLesson[] {
+  if (typeof window === "undefined") return [];
+  for (const key of [LIST_KEY, ...LEGACY_KEYS]) {
+    const list = parseLessonList(localStorage.getItem(key));
+    if (list.length) return list;
+  }
+  return [];
+}
+
+export function clearUnownedWheelLessons() {
+  if (typeof window === "undefined") return;
+  for (const key of [LIST_KEY, LAST_KEY, ...LEGACY_KEYS]) localStorage.removeItem(key);
+}
+
+export function listWheelLessons(): WheelLesson[] {
+  if (typeof window === "undefined") return [];
+  const key = ownedLessonKey(LIST_KEY);
+  return key ? parseLessonList(localStorage.getItem(key)) : [];
+}
+
 function writeList(list: WheelLesson[]) {
-  localStorage.setItem(LIST_KEY, JSON.stringify(list.slice(0, MAX_SAVED)));
+  const key = ownedLessonKey(LIST_KEY);
+  if (!key) return;
+  localStorage.setItem(key, JSON.stringify(list.slice(0, MAX_SAVED)));
 }
 
 export function lastWheelLessonId(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(LAST_KEY);
+  const key = ownedLessonKey(LAST_KEY);
+  return key ? localStorage.getItem(key) : null;
 }
 
 export function rememberWheelLessonId(id: string | null) {
   if (typeof window === "undefined") return;
-  if (!id) localStorage.removeItem(LAST_KEY);
-  else localStorage.setItem(LAST_KEY, id);
+  const key = ownedLessonKey(LAST_KEY);
+  if (!key) return;
+  if (!id) localStorage.removeItem(key);
+  else localStorage.setItem(key, id);
 }
 
 export function lastWheelLesson(): WheelLesson | null {
@@ -247,7 +255,8 @@ function defaultPointsRevealed(pointsCorrect: number): number {
   return Math.max(0, Math.min(pointsCorrect, Math.floor(pointsCorrect / 2) || 1));
 }
 
-export function upsertWheelLesson(
+/** Normalise a draft into a lesson (reusing a same-titled lesson's id when new) without storing it. */
+export function prepareWheelLesson(
   input: Omit<WheelLesson, "id" | "savedAt"> & { id?: string },
 ): WheelLesson {
   const title = tidyLessonTitle(input.title) || suggestLessonTitle(input.years, input.topics);
@@ -312,9 +321,22 @@ export function upsertWheelLesson(
       0,
       120,
     ),
+    ...(typeof input.maxWrongGuesses === "number"
+      ? { maxWrongGuesses: clamp(input.maxWrongGuesses, 3, 12) }
+      : {}),
+    ...(typeof input.basePoints === "number" ? { basePoints: clamp(input.basePoints, 1, 20) } : {}),
+    ...(typeof input.penaltyPerWrong === "number"
+      ? { penaltyPerWrong: clamp(input.penaltyPerWrong, 0, 10) }
+      : {}),
   };
-  writeList([saved, ...list.filter((s) => s.id !== saved.id)].slice(0, MAX_SAVED));
-  rememberWheelLessonId(saved.id);
+  return saved;
+}
+
+export function upsertWheelLesson(
+  input: Omit<WheelLesson, "id" | "savedAt"> & { id?: string },
+): WheelLesson {
+  const saved = prepareWheelLesson(input);
+  writeWheelLessonCache(saved);
   return saved;
 }
 
@@ -324,7 +346,7 @@ export function deleteWheelLesson(id: string) {
   if (lastWheelLessonId() === id) rememberWheelLessonId(next[0]?.id ?? null);
 }
 
-/** Replace the local lesson cache with the server list (keeps offline fallback empty if remote is empty). */
+/** Replace the signed-in teacher's lesson cache with the server list. */
 export function replaceWheelLessonsCache(lessons: WheelLesson[]) {
   if (typeof window === "undefined") return;
   const normalised = lessons
@@ -401,5 +423,15 @@ function normaliseLesson(raw: unknown): WheelLesson | null {
       0,
       120,
     ),
+    maxWrongGuesses:
+      typeof s.maxWrongGuesses === "number"
+        ? clamp(s.maxWrongGuesses, 3, 12)
+        : undefined,
+    basePoints:
+      typeof s.basePoints === "number" ? clamp(s.basePoints, 1, 20) : undefined,
+    penaltyPerWrong:
+      typeof s.penaltyPerWrong === "number"
+        ? clamp(s.penaltyPerWrong, 0, 10)
+        : undefined,
   };
 }

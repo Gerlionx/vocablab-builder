@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TeamColor } from "@/lib/team-colors";
 import { playDrumroll, playTossReveal } from "@/lib/wheel-audio";
 
@@ -14,7 +14,10 @@ export function TeamToss({
   const [phase, setPhase] = useState<"spin" | "land">("spin");
   const [deg, setDeg] = useState(0);
   const pair = teams.length === 2;
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
 
+  /* Mount-only: editing teams in Set up must not replay the drumroll. */
   useEffect(() => {
     void playDrumroll(2600);
     const kick = requestAnimationFrame(() => {
@@ -33,13 +36,14 @@ export function TeamToss({
       setPhase("land");
       void playTossReveal();
     }, 2700);
-    const done = window.setTimeout(onDone, 4200);
+    const done = window.setTimeout(() => onDoneRef.current(), 4200);
     return () => {
       cancelAnimationFrame(kick);
       window.clearTimeout(land);
       window.clearTimeout(done);
     };
-  }, [onDone, pair, teams.length, winner]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const label = teams[winner]?.label ?? "Team";
 

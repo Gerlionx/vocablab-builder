@@ -21,10 +21,17 @@ ENV NITRO_HOST=0.0.0.0
 ENV NITRO_PORT=3000
 
 RUN addgroup -S vocablab && adduser -S vocablab -G vocablab \
-  && mkdir -p /app/uploads && chown -R vocablab:vocablab /app/uploads
+  && mkdir -p /app/uploads /app/scripts /app/deploy && chown -R vocablab:vocablab /app/uploads
 
 COPY --from=builder --chown=vocablab:vocablab /app/.output ./.output
+COPY --from=builder --chown=vocablab:vocablab /app/node_modules/postgres ./node_modules/postgres
+COPY --from=builder --chown=vocablab:vocablab /app/deploy/schema.sql ./deploy/schema.sql
+COPY scripts/db-migrate.mjs /app/scripts/db-migrate.mjs
+COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+  && chown vocablab:vocablab /app/scripts/db-migrate.mjs
 
 USER vocablab
 EXPOSE 3000
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", ".output/server/index.mjs"]

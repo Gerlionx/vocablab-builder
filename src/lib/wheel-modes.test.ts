@@ -10,10 +10,10 @@ import {
 } from "./wheel-modes.ts";
 
 describe("wheel modes", () => {
-  it("lists Standard and Time bank as playable", () => {
+  it("lists Standard, Class round, and Time bank as playable", () => {
     assert.deepEqual(
       WHEEL_GAME_MODES.map((m) => m.id),
-      ["basic", "time"],
+      ["basic", "round", "time", "hangman"],
     );
     assert.ok(WHEEL_GAME_MODES.every((m) => m.playable));
     assert.equal(DEFAULT_WHEEL_GAME_MODE, "basic");
@@ -29,6 +29,8 @@ describe("wheel modes", () => {
     assert.equal(normaliseWheelGameMode("time"), "time");
     assert.equal(normaliseWheelGameMode("time-bank"), "time");
     assert.equal(normaliseWheelGameMode("wheel-of-time"), "time");
+    assert.equal(normaliseWheelGameMode("round"), "round");
+    assert.equal(normaliseWheelGameMode("everyone"), "round");
     assert.equal(normaliseWheelGameMode("standard"), "basic");
     assert.equal(normaliseWheelGameMode("basic"), "basic");
     assert.equal(normaliseWheelGameMode("other"), "basic");
@@ -37,7 +39,9 @@ describe("wheel modes", () => {
 
   it("type-guards known mode ids", () => {
     assert.equal(isWheelGameModeId("basic"), true);
+    assert.equal(isWheelGameModeId("round"), true);
     assert.equal(isWheelGameModeId("time"), true);
+    assert.equal(isWheelGameModeId("hangman"), true);
     assert.equal(isWheelGameModeId("standard"), false);
   });
 
@@ -50,6 +54,15 @@ describe("wheel modes", () => {
         askDirection: "french",
       }),
       "Standard · first to 20 · Fr→En",
+    );
+    assert.equal(
+      describeWheelGameMode("round", {
+        winMode: "score",
+        scoreToWin: 20,
+        secondsPerTeam: 90,
+        askDirection: "english",
+      }),
+      "Class round · everyone once · En→Fr",
     );
     assert.equal(
       describeWheelGameMode("time", {

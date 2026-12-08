@@ -1,17 +1,36 @@
-/** Accept messy classroom pastes: one per line, commas, semicolons, bullets. */
+/** One pupil name per line. Commas and list punctuation are stripped, not used as separators. */
 
-export function parseNames(text: string): string[] {
+/** Punctuation often pasted from registers — removed, never treated as a name break. */
+const LIST_PUNCT = /[,;|/\\•*·]+/g;
+
+function cleanNameLine(line: string): string {
+  return line
+    .replace(LIST_PUNCT, " ")
+    .replace(/^[\s\-–—]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseNamesMeta(text: string): { names: string[]; duplicates: number } {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const chunk of text.split(/[\n,;|/]+/)) {
-    const name = chunk.replace(/^[\s\-•*]+/, "").replace(/\s+/g, " ").trim();
+  let duplicates = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const name = cleanNameLine(line);
     if (!name) continue;
     const key = name.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key)) {
+      duplicates += 1;
+      continue;
+    }
     seen.add(key);
     out.push(name);
   }
-  return out;
+  return { names: out, duplicates };
+}
+
+export function parseNames(text: string): string[] {
+  return parseNamesMeta(text).names;
 }
 
 export const TEAM_LABELS = ["Team A", "Team B", "Team C", "Team D", "Team E", "Team F"];

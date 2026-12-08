@@ -1,10 +1,22 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import { AnswerRevealer } from "@/components/wheel/AnswerRevealer";
 import { Fireworks } from "@/components/wheel/Fireworks";
 import { RoundTimerBar } from "@/components/wheel/RoundTimerBar";
 import { NameWheel } from "@/components/wheel/NameWheel";
 import { PlayLeaderboard } from "@/components/wheel/PlayLeaderboard";
+import { HangmanMatchIntro } from "@/components/hangman/HangmanMatchIntro";
+import { HangmanMatchPlay } from "@/components/hangman/HangmanMatchPlay";
+import { HangmanTurnBeat } from "@/components/hangman/HangmanTurnBeat";
 import { SetupPanel } from "@/components/wheel/SetupPanel";
 import { TeamToss } from "@/components/wheel/TeamToss";
 import { LangFlag } from "@/components/LangFlag";
@@ -24,16 +36,42 @@ import { parseNames } from "@/lib/parse-names";
 import {
   colorById,
   DEFAULT_TEAM_COLOR_IDS,
+  MAX_TEAMS,
+  padTeamRoster,
+  perTeam,
   rainbowPaint,
   splitTeams,
   teamSlicePaint,
+  type TeamCount,
 } from "@/lib/team-colors";
 import { filterWords } from "@/lib/vocab-filter";
 import type { Word } from "@/lib/vocab-data";
-import { listWordsFn } from "@/lib/api/words";
-import { loadPersistedWordBank, savePersistedWordBank } from "@/lib/vocab-backup";
+import { effectiveWordBank, fetchWordBank, localWordBank } from "@/lib/word-bank-sync";
 import { resolveImageSrc } from "@/lib/image-library";
+import {
+  allocateHangmanTeamWords,
+  applyTeamHangmanGuess,
+  beginPlayerStreak,
+  newTeamHangmanProgress,
+  nextActiveTeam,
+  noteFirstPlayer,
+  hangmanMatchWinSubtitle,
+  hangmanTeamPlaces,
+  hangmanTeamStandings,
+  joinLabels,
+  type HangmanStandingRow,
+  type HangmanTeamPlace,
+  type TeamHangmanProgress,
+} from "@/lib/hangman-team-match";
+import { hangmanPlayableWords } from "@/lib/hangman-words";
+import { revealedWord } from "@/lib/hangman-engine";
 import { pickPrompt, wheelPlayableWords } from "@/lib/wheel-prompt";
+import {
+  findPlayLesson,
+  hangmanLessonToWheel,
+  lessonsForPlayMode,
+} from "@/lib/wheel-hangman-lessons";
+import { lastHangmanLesson, rememberHangmanLessonId } from "@/lib/hangman-lessons";
 import { hydrateTeacherCloud } from "@/lib/teacher-cloud";
 import {
   readSessionNames,
@@ -46,15 +84,21 @@ import {
   clearWheelMatch,
 } from "@/lib/teacher-session";
 import {
+  playAnswerReveal,
   playCorrect,
   playFanfare,
   playFireworks,
+  playHint,
+  playLetterCorrect,
+  playLetterWrong,
   playMiss,
   playNameLock,
   playPegTick,
   playTimeout,
   playUrgentTick,
   playWhoosh,
+  primeWheelAudio,
+  stopSpinBed,
 } from "@/lib/wheel-audio";
 import { winnerIndex } from "@/lib/wheel-math";
 import { buildRevealPlan, displayAnswer } from "@/lib/wheel-answer-reveal";
@@ -128,6 +172,7 @@ function readRequestedPlayMode(urlMode?: WheelGameModeId): WheelGameModeId | nul
 type TeamId = number;
 type Scene =
   | "toss"
+  | "hangmanIntro"
   | "wheel"
   | "spinning"
   | "landed"
@@ -135,10 +180,27 @@ type Scene =
   | "question"
   | "show"
   | "entering"
+  | "hangman"
+  | "hangmanBeat"
   | "winner";
+
+type HangmanBeatPayload = {
+  team: TeamId;
+  playerName: string;
+  letter: string;
+  wrongCount: number;
+  maxWrong: number;
+  lost: boolean;
+  /** Word finished in one go — other teams still get their first try. */
+  solved?: boolean;
+  nextTurn: TeamId;
+  matchWinner?: TeamId | "draw" | null;
+};
 type ShowKind = "got" | "miss" | "timeout";
 type Prompt = { word: Word; askFrench: boolean };
 type Player = { name: string; team: TeamId };
+
+const HANGMAN_ANSWER_HOLD_MS = 2000;
 
 /** Prompt word colour on question and result — projector-readable azure. */
 const WORD_AZURE = "oklch(0.56 0.13 236)";
@@ -147,11 +209,19 @@ const ANSWER_GREEN = "oklch(0.55 0.11 160)";
 /** Ask / feedback copy — elegant mid-tone navy. */
 const ASK_NAVY = "oklch(0.44 0.075 255)";
 
-function padRoster(parts: string[][]): string[][] {
-  return [parts[0] ?? [], parts[1] ?? [], parts[2] ?? []];
+const padRoster = padTeamRoster;
+
+async function exitFullscreenIfActive() {
+  if (!document.fullscreenElement) return;
+  try {
+    await document.exitFullscreen();
+  } catch {
+    /* unsupported or denied */
+  }
 }
 
 function WheelPage() {
+  const navigate = useNavigate();
   const { mode: modeFromUrl } = Route.useSearch();
   const [years, setYears] = useState<string[]>(["Year 7"]);
   const [terms, setTerms] = useState<string[]>(["Term 1"]);
@@ -159,9 +229,9 @@ function WheelPage() {
   const [difficulties, setDifficulties] = useState<string[]>([]);
   const [namesText, setNamesText] = useState("");
   const [teamsOn, setTeamsOn] = useState(false);
-  const [teamCount, setTeamCount] = useState<2 | 3>(2);
+  const [teamCount, setTeamCount] = useState<TeamCount>(2);
   const [colorIds, setColorIds] = useState<string[]>([...DEFAULT_TEAM_COLOR_IDS]);
-  const [roster, setRoster] = useState<string[][]>(() => padRoster([[], [], []]));
+  const [roster, setRoster] = useState<string[][]>(() => padRoster([]));
   const [lessons, setLessons] = useState<WheelLesson[]>([]);
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [saveNote, setSaveNote] = useState<string | null>(null);
@@ -177,6 +247,10 @@ function WheelPage() {
   const paused = started && panelOpen;
   const [settings, setSettings] = useState<WheelSettings>(DEFAULT_WHEEL_SETTINGS);
   const activeLesson = lessons.find((l) => l.id === activeLessonId) ?? null;
+  const otherModeLessonCount = useMemo(
+    () => lessonsForPlayMode(settings.gameMode === "hangman" ? "basic" : "hangman").length,
+    [lessons, settings.gameMode],
+  );
   const [scene, setScene] = useState<Scene>("wheel");
   const [angle, setAngle] = useState(0);
   const [clickerDeg, setClickerDeg] = useState(0);
@@ -185,15 +259,15 @@ function WheelPage() {
   const [revealStep, setRevealStep] = useState(0);
   /** Full answer unlocked by teacher — gates Got it / Miss it and freezes the fuse. */
   const [answerOpen, setAnswerOpen] = useState(false);
-  const [scores, setScores] = useState<number[]>([0, 0, 0]);
+  const [scores, setScores] = useState<number[]>(perTeam(0));
   const [playerScores, setPlayerScores] = useState<Record<string, number>>({});
   const [playerScoredAt, setPlayerScoredAt] = useState<Record<string, number>>({});
-  const [teamScoredAt, setTeamScoredAt] = useState<number[]>([0, 0, 0]);
-  const [teamSpins, setTeamSpins] = useState<number[]>([0, 0, 0]);
+  const [teamScoredAt, setTeamScoredAt] = useState<number[]>(perTeam(0));
+  const [teamSpins, setTeamSpins] = useState<number[]>(perTeam(0));
   const [playerSpins, setPlayerSpins] = useState<Record<string, number>>({});
-  const [banks, setBanks] = useState<number[]>([90, 90, 90]);
-  const [teamEliminated, setTeamEliminated] = useState<boolean[]>([false, false, false]);
-  const [teamInBuffer, setTeamInBuffer] = useState<boolean[]>([false, false, false]);
+  const [banks, setBanks] = useState<number[]>(perTeam(90));
+  const [teamEliminated, setTeamEliminated] = useState<boolean[]>(perTeam(false));
+  const [teamInBuffer, setTeamInBuffer] = useState<boolean[]>(perTeam(false));
   const [playerBanks, setPlayerBanks] = useState<Record<string, number>>({});
   const [playerEliminated, setPlayerEliminated] = useState<Record<string, boolean>>({});
   const [playerInBuffer, setPlayerInBuffer] = useState<Record<string, boolean>>({});
@@ -215,11 +289,32 @@ function WheelPage() {
   const [showKind, setShowKind] = useState<ShowKind | null>(null);
   const [showPts, setShowPts] = useState(0);
   const [matchEnding, setMatchEnding] = useState(false);
-  const [bankWords, setBankWords] = useState<Word[]>(
-    () => loadPersistedWordBank() ?? [],
+  const [wheelSpunNames, setWheelSpunNames] = useState<Record<string, boolean>>({});
+  const [teamHangmanProgress, setTeamHangmanProgress] = useState<TeamHangmanProgress | null>(
+    null,
   );
+  const [firstToReachTarget, setFirstToReachTarget] = useState<number | null>(null);
+  const [hangmanPopKey, setHangmanPopKey] = useState<string | null>(null);
+  const [hangmanShake, setHangmanShake] = useState(false);
+  /** Keyboard locked while the answer is shown, before the next page. */
+  const [hangmanAdvancing, setHangmanAdvancing] = useState(false);
+  const hangmanAdvanceTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (hangmanAdvanceTimer.current != null) window.clearTimeout(hangmanAdvanceTimer.current);
+    },
+    [],
+  );
+  const [hangmanBeat, setHangmanBeat] = useState<HangmanBeatPayload | null>(null);
+  const [hangmanPendingWinner, setHangmanPendingWinner] = useState<TeamId | "draw" | null>(
+    null,
+  );
+  const [fullscreen, setFullscreen] = useState(false);
+  const [bankWords, setBankWords] = useState<Word[]>(() => localWordBank());
 
   const angleRef = useRef(0);
+  const displayedAngleRef = useRef(0);
+  const displayedClickerRef = useRef(0);
   const physicsRef = useRef<WheelPhysics | null>(null);
   const landRef = useRef<(deg: number) => void>(() => {});
   const panelRef = useRef<HTMLElement>(null);
@@ -237,11 +332,27 @@ function WheelPage() {
   const turnRef = useRef(turn);
   const scoresRef = useRef(scores);
   const playerScoresRef = useRef(playerScores);
+  const playerScoredAtRef = useRef(playerScoredAt);
   const teamSpinsRef = useRef(teamSpins);
   const playerSpinsRef = useRef(playerSpins);
   const fuseHandled = useRef(false);
   const fuseArmed = useRef(false);
   const lastKidRef = useRef<string | null>(null);
+  const wheelSpunNamesRef = useRef(wheelSpunNames);
+  wheelSpunNamesRef.current = wheelSpunNames;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const poolRef = useRef<Word[]>([]);
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  const usedWordIdsRef = useRef(usedWordIds);
+  usedWordIdsRef.current = usedWordIds;
+  const teamHangmanProgressRef = useRef(teamHangmanProgress);
+  teamHangmanProgressRef.current = teamHangmanProgress;
+  const firstToReachTargetRef = useRef(firstToReachTarget);
+  firstToReachTargetRef.current = firstToReachTarget;
+  const teamCountRef = useRef(teamCount);
+  teamCountRef.current = teamCount;
   const endShowTimer = useRef<number | null>(null);
   const endShowArmed = useRef(false);
   banksRef.current = banks;
@@ -257,46 +368,69 @@ function WheelPage() {
   turnRef.current = turn;
   scoresRef.current = scores;
   playerScoresRef.current = playerScores;
+  playerScoredAtRef.current = playerScoredAt;
   teamSpinsRef.current = teamSpins;
   playerSpinsRef.current = playerSpins;
   const deskOpenRef = useRef(deskOpen);
   deskOpenRef.current = deskOpen;
+  const startedRef = useRef(started);
+  startedRef.current = started;
+  const panelOpenRef = useRef(panelOpen);
+  panelOpenRef.current = panelOpen;
+  const answerOpenRef = useRef(answerOpen);
+  answerOpenRef.current = answerOpen;
+  const keyboardActionsRef = useRef({
+    spin: () => {},
+    nextAfterShow: () => {},
+    playLanded: () => {},
+    skipLanded: () => {},
+    skipQuestion: () => {},
+    skipHangmanTurnFromLanded: () => {},
+    revealHint: () => {},
+    unlockAnswer: () => {},
+    markCorrect: () => {},
+    markMiss: () => {},
+    toggleFullscreen: async () => {},
+    exitGame: () => {},
+  });
 
   const matchHydrated = useRef(false);
 
   useEffect(() => {
     setNamesText(readSessionNames());
     setRoster(readSessionRoster());
-    setLessons(listWheelLessons());
-    void hydrateTeacherCloud()
-      .then(() => setLessons(listWheelLessons()))
-      .catch(() => {});
-    void listWordsFn()
-      .then((remote) => {
-        if (remote.length) {
-          setBankWords(remote);
-          savePersistedWordBank(remote);
-        }
-      })
-      .catch(() => {
-        /* keep cached bank */
-      });
     const boot = lastWheelLesson();
     let nextSettings = boot ? lessonToSettings(boot) : loadWheelSettings();
-    if (boot) {
-      setYears(boot.years);
-      setTerms(boot.terms);
-      setTopics(boot.topics);
-      setDifficulties(boot.difficulties);
-      setActiveLessonId(boot.id);
-    }
-
+    setLessons(lessonsForPlayMode(nextSettings.gameMode));
+    void hydrateTeacherCloud()
+      .then(() => setLessons(lessonsForPlayMode(settingsRef.current.gameMode)))
+      .catch(() => {});
+    let cancelled = false;
+    void fetchWordBank().then((words) => {
+      if (!cancelled) setBankWords(words);
+    });
     const requested = readRequestedPlayMode(modeFromUrl);
     if (requested) {
       nextSettings = settingsForPlayMode(nextSettings, requested);
       saveWheelSettings(nextSettings);
+      setLessons(lessonsForPlayMode(requested));
     }
+    if (nextSettings.gameMode === "hangman") setTeamsOn(true);
 
+    const bootLesson =
+      nextSettings.gameMode === "hangman"
+        ? (() => {
+            const hang = lastHangmanLesson();
+            return hang ? hangmanLessonToWheel(hang) : boot?.gameMode === "hangman" ? boot : null;
+          })()
+        : boot;
+    if (bootLesson) {
+      setYears(bootLesson.years);
+      setTerms(bootLesson.terms);
+      setTopics(bootLesson.topics);
+      setDifficulties(bootLesson.difficulties);
+      setActiveLessonId(bootLesson.id);
+    }
     const match = readWheelMatch();
     if (match?.started) {
       const stamped = match.gameMode;
@@ -334,13 +468,19 @@ function WheelPage() {
         setPlayerEliminated(match.playerEliminated);
         setPlayerInBuffer(match.playerInBuffer);
         setEliminationOrder(match.eliminationOrder);
+        setWheelSpunNames(match.wheelSpunNames ?? {});
+        wheelSpunNamesRef.current = match.wheelSpunNames ?? {};
+        if (match.gameMode === "hangman") setTeamsOn(true);
+        if (match.teamHangmanProgress) {
+          teamHangmanProgressRef.current = match.teamHangmanProgress;
+          setTeamHangmanProgress(match.teamHangmanProgress);
+          setTurn(match.teamHangmanProgress.turn as TeamId);
+        }
         setUsedWordIds(new Set(match.usedWordIds));
         if (match.colorIds.length >= 2) {
-          setColorIds([
-            match.colorIds[0] ?? DEFAULT_TEAM_COLOR_IDS[0],
-            match.colorIds[1] ?? DEFAULT_TEAM_COLOR_IDS[1],
-            match.colorIds[2] ?? DEFAULT_TEAM_COLOR_IDS[2],
-          ]);
+          setColorIds(
+            DEFAULT_TEAM_COLOR_IDS.map((fallback, i) => match.colorIds[i] ?? fallback),
+          );
         }
         if (match.soloPodium?.length) {
           setSoloPodium(match.soloPodium);
@@ -364,6 +504,9 @@ function WheelPage() {
 
     setSettings(nextSettings);
     matchHydrated.current = true;
+    return () => {
+      cancelled = true;
+    };
   }, [modeFromUrl]);
 
   useEffect(() => {
@@ -389,6 +532,9 @@ function WheelPage() {
       playerEliminated,
       playerInBuffer,
       eliminationOrder,
+      wheelSpunNames,
+      teamHangmanProgress:
+        settings.gameMode === "hangman" ? teamHangmanProgressRef.current : null,
       usedWordIds: [...usedWordIds],
       colorIds,
       winner,
@@ -414,40 +560,53 @@ function WheelPage() {
     playerEliminated,
     playerInBuffer,
     eliminationOrder,
+    wheelSpunNames,
+    teamHangmanProgress,
     usedWordIds,
     colorIds,
     winner,
     soloPodium,
   ]);
 
+  const wordBank = useMemo(() => effectiveWordBank(bankWords), [bankWords]);
+
+  const hangmanMatch = settings.gameMode === "hangman";
+  /** Team roster + split wheel (hangman is always teams). */
+  const teamsPlay = hangmanMatch || teamsOn;
+
   const pool = useMemo(() => {
-    if (!bankWords.length) return [];
-    const matched = wheelPlayableWords(
-      filterWords(bankWords, {
-        years,
-        terms,
-        topics,
-        difficulties,
-      }),
-    );
+    const matched = filterWords(wordBank, {
+      years,
+      terms,
+      topics,
+      difficulties,
+    });
+    const playable = hangmanMatch ? hangmanPlayableWords(matched) : wheelPlayableWords(matched);
     const excluded = new Set(activeLesson?.excludedWordIds ?? []);
-    return excluded.size ? matched.filter((w) => !excluded.has(w.id)) : matched;
-  }, [bankWords, years, terms, topics, difficulties, activeLesson?.excludedWordIds]);
+    return excluded.size ? playable.filter((w) => !excluded.has(w.id)) : playable;
+  }, [wordBank, years, terms, topics, difficulties, activeLesson?.excludedWordIds, hangmanMatch]);
+
+  poolRef.current = pool;
+
+  useEffect(() => {
+    setLessons(lessonsForPlayMode(settings.gameMode));
+    if (settings.gameMode === "hangman") setTeamsOn(true);
+  }, [settings.gameMode]);
 
   const allNames = useMemo(() => parseNames(namesText), [namesText]);
 
   useEffect(() => {
-    if (!teamsOn) return;
+    if (!teamsPlay) return;
     const joined = roster.slice(0, teamCount).flat().join("\n");
     setNamesText((cur) => {
       if (cur === joined) return cur;
       writeSessionNames(joined);
       return joined;
     });
-  }, [roster, teamCount, teamsOn]);
+  }, [roster, teamCount, teamsPlay]);
 
   const players = useMemo<Player[]>(() => {
-    if (!teamsOn) return allNames.map((name) => ({ name, team: 0 }));
+    if (!teamsPlay) return allNames.map((name) => ({ name, team: 0 }));
     const seen = new Set<string>();
     const list: Player[] = [];
     for (let t = 0; t < teamCount; t++) {
@@ -459,39 +618,94 @@ function WheelPage() {
       }
     }
     return list;
-  }, [allNames, roster, teamCount, teamsOn]);
+  }, [allNames, roster, teamCount, teamsPlay]);
 
   const palettes = useMemo(
     () => colorIds.slice(0, teamCount).map((id) => colorById(id)),
     [colorIds, teamCount],
   );
 
+  const roundMatch = settings.gameMode === "round";
+  const timeBankMatch = started && settings.gameMode === "time";
+  const rosterOnce = settings.removeFromWheelAfterTurn;
+  const spinTurn =
+    hangmanMatch && teamHangmanProgress != null
+      ? (teamHangmanProgress.turn as TeamId)
+      : turn;
+
   const wheelPlayers = useMemo(() => {
-    if (!teamsOn) {
+    const hangmanPlayed = teamHangmanProgress?.playedNames ?? {};
+    const stillOnWheel = (p: Player) => {
+      if (!rosterOnce) return true;
+      if (hangmanMatch) return !hangmanPlayed[p.name] && !wheelSpunNames[p.name];
+      return !wheelSpunNames[p.name];
+    };
+    if (!teamsPlay) {
+      let pool = players.filter(stillOnWheel);
       if (started && settings.gameMode === "time") {
-        return players.filter((p) => !playerEliminated[p.name]);
+        pool = pool.filter((p) => !playerEliminated[p.name]);
       }
-      return players;
+      return pool;
     }
     return players.filter(
-      (p) => p.team === turn && !(started && settings.gameMode === "time" && teamEliminated[p.team]),
+      (p) =>
+        p.team === spinTurn &&
+        stillOnWheel(p) &&
+        !(started && settings.gameMode === "time" && teamEliminated[p.team]),
     );
-  }, [players, teamsOn, turn, started, settings.gameMode, playerEliminated, teamEliminated]);
+  }, [
+    players,
+    teamsPlay,
+    spinTurn,
+    started,
+    settings.gameMode,
+    playerEliminated,
+    teamEliminated,
+    wheelSpunNames,
+    teamHangmanProgress,
+    rosterOnce,
+    hangmanMatch,
+  ]);
 
-  const wheelPlayersRef = useRef(wheelPlayers);
-  wheelPlayersRef.current = wheelPlayers;
+  const playersRef = useRef(players);
+  playersRef.current = players;
+
+  const rosterColorIndex = useMemo(
+    () => new Map(players.map((p, i) => [p.name, i])),
+    [players],
+  );
+  const teamShadeIndex = useMemo(() => {
+    const m = new Map<string, number>();
+    for (let t = 0; t < teamCount; t++) {
+      let shade = 0;
+      for (const p of players) {
+        if (p.team === t) m.set(p.name, shade++);
+      }
+    }
+    return m;
+  }, [players, teamCount]);
+  const nameColorIndex = useMemo(
+    () => new Map(allNames.map((name, i) => [name, i])),
+    [allNames],
+  );
 
   const slices = useMemo(() => {
-    const list = wheelPlayers.length ? wheelPlayers : [{ name: "Add names", team: turn }];
-    if (teamsOn) {
-      const palette = palettes[turn] ?? palettes[0]!;
-      return list.map((p, i) => ({ name: p.name, ...teamSlicePaint(palette, i) }));
+    const list = wheelPlayers.length ? wheelPlayers : [{ name: "Add names", team: spinTurn }];
+    if (teamsPlay) {
+      const palette = palettes[spinTurn] ?? palettes[0]!;
+      return list.map((p) => ({
+        name: p.name,
+        ...teamSlicePaint(palette, teamShadeIndex.get(p.name) ?? 0),
+      }));
     }
-    return list.map((p, i) => ({ name: p.name, ...rainbowPaint(i) }));
-  }, [palettes, teamsOn, turn, wheelPlayers]);
+    return list.map((p) => ({
+      name: p.name,
+      ...rainbowPaint(rosterColorIndex.get(p.name) ?? 0),
+    }));
+  }, [palettes, teamsPlay, spinTurn, wheelPlayers, teamShadeIndex, rosterColorIndex]);
 
   const idleSlices = useMemo(() => {
-    if (teamsOn) {
+    if (teamsPlay) {
       if (!players.length) {
         return Array.from({ length: 8 }, (_, i) => ({ name: "", ...rainbowPaint(i) }));
       }
@@ -513,16 +727,17 @@ function WheelPage() {
     if (!names.length) {
       return Array.from({ length: 8 }, (_, i) => ({ name: "", ...rainbowPaint(i) }));
     }
-    return names.map((name, i) => ({ name, ...rainbowPaint(i) }));
+    return names.map((name) => ({ name, ...rainbowPaint(nameColorIndex.get(name) ?? 0) }));
   }, [
     allNames,
     palettes,
     players,
-    teamsOn,
+    teamsPlay,
     started,
     settings.gameMode,
     playerEliminated,
     teamEliminated,
+    nameColorIndex,
   ]);
 
   const onDisc =
@@ -538,12 +753,48 @@ function WheelPage() {
   const canStart =
     Boolean(activeLessonId) &&
     pool.length > 0 &&
-    (teamsOn ? roster.slice(0, teamCount).every((col) => col.length > 0) : allNames.length > 0);
+    (!hangmanMatch || pool.length >= teamCount) &&
+    (teamsPlay
+      ? roster.slice(0, teamCount).every((col) => col.length > 0)
+      : allNames.length > 0);
 
-  /** Time bank elimination mode — teams or solo. */
-  const timeBankMatch = started && settings.gameMode === "time";
+  const startHint = useMemo(() => {
+    if (canStart) return null;
+    if (!activeLessonId) return "Choose a saved lesson to load vocabulary.";
+    if (pool.length === 0) {
+      return "No words match this lesson — adjust filters in Create or add vocabulary.";
+    }
+    if (hangmanMatch && pool.length < teamCount) {
+      return `Need at least ${teamCount} playable words for ${teamCount} teams.`;
+    }
+    if (teamsPlay && !roster.slice(0, teamCount).every((col) => col.length > 0)) {
+      return "Add at least one name to each team.";
+    }
+    if (!allNames.length) return "Add at least one name.";
+    return null;
+  }, [
+    canStart,
+    activeLessonId,
+    pool.length,
+    teamsPlay,
+    hangmanMatch,
+    roster,
+    teamCount,
+    allNames.length,
+    players.length,
+  ]);
+
   const showPlayWheel = playing && onDisc;
-  const showWheel = !started || onDisc || paused;
+  /** Class round: last name — no spin, so hide the one-slice disc. */
+  const soleWheelPick =
+    rosterOnce &&
+    !hangmanMatch &&
+    started &&
+    wheelPlayers.length === 1 &&
+    (scene === "wheel" || scene === "landed");
+  /** A name is chosen: the greeting replaces the disc until the next spin. */
+  const turnGreeting = started && picked != null && (scene === "landed" || scene === "exiting");
+  const showWheel = (!started || onDisc || paused) && !soleWheelPick && !turnGreeting;
   const namesVisible = scene !== "exiting";
   const wheelMotion = showPlayWheel
     ? scene === "exiting"
@@ -556,7 +807,7 @@ function WheelPage() {
   // Refresh lesson list when the desk opens (teacher may have just saved one).
   useEffect(() => {
     if (!deskOpen) return;
-    setLessons(listWheelLessons());
+    setLessons(lessonsForPlayMode(settingsRef.current.gameMode));
   }, [deskOpen]);
 
   useEffect(() => {
@@ -580,6 +831,14 @@ function WheelPage() {
     },
     [teamCount],
   );
+
+  const finishHangmanMatch = useCallback((result: TeamId | "draw") => {
+    setSoloPodium(null);
+    setWinner(result);
+    setScene("winner");
+    void playFanfare();
+    window.setTimeout(() => void playFireworks(), 180);
+  }, []);
 
   const finishSoloMatch = useCallback((nextScores: Record<string, number>, names: string[]) => {
     const podium = rankScores(names.map((id) => ({ id, score: nextScores[id] ?? 0 })));
@@ -605,12 +864,17 @@ function WheelPage() {
       })),
       eliminationOrderRef.current,
     );
+    // Only survivors and kids with at least one correct answer make the final board.
+    const earned = ranked.filter(
+      (row) => !row.eliminated || playerScoredAtRef.current[row.id] != null,
+    );
+    const podium = earned.length ? earned : ranked;
     setWinner(null);
     setSoloPodium(
-      ranked.map((row) => ({
+      podium.map((row, i) => ({
         id: row.id,
         score: Math.round(row.bank),
-        place: row.place,
+        place: i + 1,
       })),
     );
     setScene("winner");
@@ -735,17 +999,26 @@ function WheelPage() {
     const sim = new WheelPhysics(Math.max(1, slices.length), {
       onFrame: (frame) => {
         angleRef.current = frame.angleDeg;
-        setAngle(frame.angleDeg);
-        setClickerDeg(frame.clickerDeg);
-      },
-      onPegs: (crossed, speed, dt) => {
-        if (deskOpenRef.current) return;
-        const span = Math.max(0, Math.min(0.05, dt));
-        for (let j = 0; j < crossed; j++) {
-          void playPegTick(speed, ((j + Math.random()) / crossed) * span);
+        if (Math.abs(frame.angleDeg - displayedAngleRef.current) > 0.05) {
+          displayedAngleRef.current = frame.angleDeg;
+          setAngle(frame.angleDeg);
+        }
+        if (Math.abs(frame.clickerDeg - displayedClickerRef.current) > 0.05) {
+          displayedClickerRef.current = frame.clickerDeg;
+          setClickerDeg(frame.clickerDeg);
         }
       },
-      onRest: (deg) => landRef.current(deg),
+      onClickerHits: (fractions, speed, dt) => {
+        if (deskOpenRef.current) return;
+        for (const frac of fractions) {
+          // Hit at `frac` through the frame — schedule back from now, not forward with jitter.
+          void playPegTick(speed, (frac - 1) * dt);
+        }
+      },
+      onRest: (deg) => {
+        stopSpinBed();
+        landRef.current(deg);
+      },
     });
     physicsRef.current = sim;
     if (!started) sim.idle();
@@ -770,8 +1043,10 @@ function WheelPage() {
       return;
     }
     if (panelOpen) {
-      if (scene === "spinning") sim.pause?.();
-      else sim.freeze();
+      if (scene === "spinning") {
+        stopSpinBed();
+        sim.pause?.();
+      } else sim.freeze();
       return;
     }
     if (scene === "spinning") {
@@ -792,8 +1067,9 @@ function WheelPage() {
     writeSessionNames(text);
     if (!teamsOn) return;
     const names = parseNames(text);
+    const nameSet = new Set(names);
     setRoster((prev) => {
-      const kept = prev.map((col) => col.filter((n) => names.includes(n)));
+      const kept = prev.map((col) => col.filter((n) => nameSet.has(n)));
       const assigned = new Set(kept.flat());
       const next = kept.map((col) => [...col]);
       for (const name of names) {
@@ -811,6 +1087,7 @@ function WheelPage() {
   }
 
   function toggleTeams() {
+    if (settings.gameMode === "hangman") return;
     if (!teamsOn) {
       setTeamCount(2);
       syncNamesIntoTeams(namesText, 2);
@@ -818,7 +1095,7 @@ function WheelPage() {
     setTeamsOn((on) => !on);
   }
 
-  function changeTeamCount(n: 2 | 3) {
+  function changeTeamCount(n: TeamCount) {
     setTeamCount(n);
     syncNamesIntoTeams(namesText, n);
   }
@@ -867,6 +1144,7 @@ function WheelPage() {
   }
 
   function stopMatch() {
+    clearHangmanAdvance();
     setStarted(false);
     setMatchTeamsOn(false);
     setPanelOpen(true);
@@ -874,15 +1152,15 @@ function WheelPage() {
     setPicked(null);
     setPrompt(null);
     setRevealStep(0);
-    setScores([0, 0, 0]);
+    setScores(perTeam(0));
     setPlayerScores({});
     setPlayerScoredAt({});
-    setTeamScoredAt([0, 0, 0]);
-    setTeamSpins([0, 0, 0]);
+    setTeamScoredAt(perTeam(0));
+    setTeamSpins(perTeam(0));
     setPlayerSpins({});
-    setBanks([90, 90, 90]);
-    setTeamEliminated([false, false, false]);
-    setTeamInBuffer([false, false, false]);
+    setBanks(perTeam(90));
+    setTeamEliminated(perTeam(false));
+    setTeamInBuffer(perTeam(false));
     setPlayerBanks({});
     setPlayerEliminated({});
     setPlayerInBuffer({});
@@ -893,6 +1171,11 @@ function WheelPage() {
     setMatchEnding(false);
     setUsedWordIds(new Set());
     lastKidRef.current = null;
+    setWheelSpunNames({});
+    wheelSpunNamesRef.current = {};
+    setTeamHangmanProgress(null);
+    teamHangmanProgressRef.current = null;
+    setFirstToReachTarget(null);
     angleRef.current = 0;
     setAngle(0);
     setClickerDeg(0);
@@ -913,9 +1196,12 @@ function WheelPage() {
   }
 
   function loadLesson(id: string) {
-    const found = lessons.find((s) => s.id === id) ?? listWheelLessons().find((s) => s.id === id);
-    if (!found) return;
-    rememberWheelLessonId(found.id);
+    const mode = settingsRef.current.gameMode;
+    const found =
+      lessons.find((s) => s.id === id) ?? findPlayLesson(id, mode);
+    if (!found || found.id === activeLessonId) return;
+    if (mode === "hangman") rememberHangmanLessonId(found.id);
+    else rememberWheelLessonId(found.id);
     setYears(found.years);
     setTerms(found.terms);
     setTopics(found.topics);
@@ -930,7 +1216,7 @@ function WheelPage() {
     setSettings(next);
     saveWheelSettings(next);
     setActiveLessonId(found.id);
-    setLessons(listWheelLessons());
+    setLessons(lessonsForPlayMode(mode));
     flashNote(`Loaded “${found.title}”`);
     stopMatch();
   }
@@ -938,7 +1224,7 @@ function WheelPage() {
   function resetDesk() {
     resetSessionNamesForDesk();
     setNamesText(readSessionNames());
-    setTeamsOn(false);
+    setTeamsOn(settingsRef.current.gameMode === "hangman");
     setTeamCount(2);
     setColorIds([...DEFAULT_TEAM_COLOR_IDS]);
     setRoster(readSessionRoster());
@@ -955,22 +1241,24 @@ function WheelPage() {
     );
     saveWheelSettings(next);
     setSettings(next);
+    const teamsForMatch = hangmanMatch || teamsOn;
+    if (next.gameMode === "hangman") setTeamsOn(true);
     setStarted(true);
-    setMatchTeamsOn(teamsOn);
+    setMatchTeamsOn(teamsForMatch);
     setPanelOpen(false);
     setPicked(null);
     setPrompt(null);
     setRevealStep(0);
-    setScores(Array.from({ length: 3 }, () => 0));
+    setScores(Array.from({ length: MAX_TEAMS }, () => 0));
     setPlayerScores({});
     setPlayerScoredAt({});
-    setTeamScoredAt([0, 0, 0]);
-    setTeamSpins([0, 0, 0]);
+    setTeamScoredAt(perTeam(0));
+    setTeamSpins(perTeam(0));
     setPlayerSpins({});
-    setBanks(Array.from({ length: 3 }, () => next.secondsPerTeam));
-    banksRef.current = Array.from({ length: 3 }, () => next.secondsPerTeam);
-    setTeamEliminated([false, false, false]);
-    setTeamInBuffer([false, false, false]);
+    setBanks(Array.from({ length: MAX_TEAMS }, () => next.secondsPerTeam));
+    banksRef.current = Array.from({ length: MAX_TEAMS }, () => next.secondsPerTeam);
+    setTeamEliminated(perTeam(false));
+    setTeamInBuffer(perTeam(false));
     const soloBank: Record<string, number> = {};
     for (const p of players) soloBank[p.name] = next.secondsPerTeam;
     setPlayerBanks(soloBank);
@@ -982,31 +1270,57 @@ function WheelPage() {
     setEliminationOrder([]);
     eliminationOrderRef.current = [];
     setRoundClockStart(0);
-    teamEliminatedRef.current = [false, false, false];
-    teamInBufferRef.current = [false, false, false];
+    teamEliminatedRef.current = perTeam(false);
+    teamInBufferRef.current = perTeam(false);
     setWinner(null);
     setSoloPodium(null);
     setMatchEnding(false);
     setUsedWordIds(new Set());
+    setWheelSpunNames({});
+    wheelSpunNamesRef.current = {};
+    setTeamHangmanProgress(null);
+    teamHangmanProgressRef.current = null;
+    setFirstToReachTarget(null);
+    firstToReachTargetRef.current = null;
     lastKidRef.current = null;
     angleRef.current = 0;
     setAngle(0);
     physicsRef.current?.reset(0);
-    if (teamsOn) {
-      const first = Math.floor(Math.random() * teamCount);
-      setTossWinner(first);
-      setTurn(first);
-      setScene("toss");
+
+    const firstTeam = teamsForMatch ? (Math.floor(Math.random() * teamCount) as TeamId) : 0;
+
+    if (next.gameMode === "hangman") {
+      const alloc = allocateHangmanTeamWords(
+        poolRef.current,
+        next.askDirection,
+        next.maxWrongGuesses,
+        teamCountRef.current,
+      );
+      if (!alloc) {
+        flashNote(`Need at least ${teamCountRef.current} playable words in this lesson.`);
+        setStarted(false);
+        setPanelOpen(true);
+        return;
+      }
+      const progress = { ...newTeamHangmanProgress(alloc.states), turn: firstTeam };
+      teamHangmanProgressRef.current = progress;
+      setTeamHangmanProgress(progress);
+      const used = new Set(alloc.usedWordIds);
+      usedWordIdsRef.current = used;
+      setUsedWordIds(used);
+    }
+
+    setHangmanBeat(null);
+    setHangmanPendingWinner(null);
+
+    if (teamsForMatch) {
+      setTossWinner(firstTeam);
+      setTurn(firstTeam);
+      setScene(next.gameMode === "hangman" ? "hangmanIntro" : "toss");
     } else {
       setTurn(0);
       setScene("wheel");
     }
-  }
-
-  function teamForTurn(team: TeamId): Player[] {
-    const mine = players.filter((p) => p.team === team);
-    if (!timeBankMatch) return mine;
-    return mine.filter((p) => !teamEliminatedRef.current[p.team]);
   }
 
   function passTurn(from: TeamId, spins = teamSpinsRef.current): TeamId | null {
@@ -1028,24 +1342,196 @@ function WheelPage() {
     return null;
   }
 
-  function eligiblePlayers(): Player[] {
-    // Must match the names painted on the disc (wheelPlayers) so land index
-    // never points at a different kid than the pointer shows.
-    const onDisc = wheelPlayersRef.current;
-    if (onDisc.length) return onDisc;
-    if (!teamsOn) {
-      if (!timeBankMatch) return players;
-      return players.filter((p) => !playerEliminatedRef.current[p.name]);
+  function playerStillInMatch(p: Player) {
+    if (!timeBankMatch) return true;
+    if (teamsOn) return !teamEliminatedRef.current[p.team];
+    return !playerEliminatedRef.current[p.name];
+  }
+
+  function wheelPoolForTurn(turnTeam: TeamId): Player[] {
+    const hangmanPlayed = teamHangmanProgressRef.current?.playedNames ?? {};
+    const rosterOnceNow = settingsRef.current.removeFromWheelAfterTurn;
+    const stillOnWheel = (p: Player) => {
+      if (!rosterOnceNow) return true;
+      if (hangmanMatch) {
+        return !hangmanPlayed[p.name] && !wheelSpunNamesRef.current[p.name];
+      }
+      return !wheelSpunNamesRef.current[p.name];
+    };
+    const activeTeam =
+      hangmanMatch && teamHangmanProgressRef.current
+        ? (teamHangmanProgressRef.current.turn as TeamId)
+        : turnTeam;
+    const list = playersRef.current;
+    if (!teamsPlay) {
+      let pool = list.filter(stillOnWheel);
+      if (started && settings.gameMode === "time") {
+        pool = pool.filter((p) => !playerEliminatedRef.current[p.name]);
+      }
+      return pool;
     }
-    const mine = teamForTurn(turn);
-    if (mine.length) return mine;
-    for (let t = 0; t < teamCount; t++) {
-      const other = teamForTurn(t);
-      if (other.length) return other;
-    }
-    return players.filter(
-      (p) => !(timeBankMatch && teamEliminatedRef.current[p.team]),
+    return list.filter(
+      (p) =>
+        p.team === activeTeam &&
+        stillOnWheel(p) &&
+        !(started && settings.gameMode === "time" && teamEliminatedRef.current[p.team]),
     );
+  }
+
+  function teamHasUnspunPlayers(team: TeamId) {
+    if (!settingsRef.current.removeFromWheelAfterTurn) return true;
+    return playersRef.current.some(
+      (p) => p.team === team && !wheelSpunNamesRef.current[p.name] && playerStillInMatch(p),
+    );
+  }
+
+  function anyUnspunPlayers() {
+    if (!settingsRef.current.removeFromWheelAfterTurn) return true;
+    return playersRef.current.some(
+      (p) => !wheelSpunNamesRef.current[p.name] && playerStillInMatch(p),
+    );
+  }
+
+  function everyoneHadWheelTurn() {
+    return playersRef.current
+      .filter(playerStillInMatch)
+      .every((p) => wheelSpunNamesRef.current[p.name]);
+  }
+
+  function markWheelSpun(name: string) {
+    if (!settingsRef.current.removeFromWheelAfterTurn || wheelSpunNamesRef.current[name]) return;
+    const next = { ...wheelSpunNamesRef.current, [name]: true };
+    wheelSpunNamesRef.current = next;
+    setWheelSpunNames(next);
+    if (hangmanMatch && teamHangmanProgressRef.current) {
+      const progress = {
+        ...teamHangmanProgressRef.current,
+        playedNames: { ...teamHangmanProgressRef.current.playedNames, [name]: true },
+      };
+      teamHangmanProgressRef.current = progress;
+      setTeamHangmanProgress(progress);
+    }
+  }
+
+  function ensureHangmanProgress(): TeamHangmanProgress | null {
+    const existing = teamHangmanProgressRef.current;
+    if (existing) return existing;
+    if (settingsRef.current.gameMode !== "hangman") return null;
+
+    const alloc = allocateHangmanTeamWords(
+      poolRef.current,
+      settingsRef.current.askDirection,
+      settingsRef.current.maxWrongGuesses,
+      teamCountRef.current,
+    );
+    if (!alloc) {
+      flashNote(`Need at least ${teamCountRef.current} playable words in this lesson.`);
+      return null;
+    }
+
+    const progress = {
+      ...newTeamHangmanProgress(alloc.states),
+      turn: turnRef.current,
+      playedNames: { ...wheelSpunNamesRef.current },
+    };
+    teamHangmanProgressRef.current = progress;
+    setTeamHangmanProgress(progress);
+    const used = new Set([...usedWordIdsRef.current, ...alloc.usedWordIds]);
+    usedWordIdsRef.current = used;
+    setUsedWordIds(used);
+    return progress;
+  }
+
+  function finishRoundModeIfDone(): boolean {
+    if (hangmanMatch || !settingsRef.current.removeFromWheelAfterTurn || !everyoneHadWheelTurn()) {
+      return false;
+    }
+    if (teamsOn) {
+      finishMatch(scoresRef.current);
+    } else {
+      finishSoloMatch(
+        playerScoresRef.current,
+        playersRef.current.map((p) => p.name),
+      );
+    }
+    return true;
+  }
+
+  function resolveWheelPool() {
+    if (hangmanMatch) {
+      resolveHangmanWheelPool();
+      return;
+    }
+    if (!settingsRef.current.removeFromWheelAfterTurn) return;
+    if (wheelPoolForTurn(turnRef.current).length > 0) return;
+    if (anyUnspunPlayers()) return;
+    finishRoundModeIfDone();
+  }
+
+  function resolveHangmanWheelPool() {
+    const progress = teamHangmanProgressRef.current;
+    if (!progress) return;
+    const team = turnRef.current;
+    if (progress.teamComplete[team] || progress.states[team]?.lost) {
+      const next = nextActiveTeam(
+        team,
+        progress.teamComplete,
+        teamCountRef.current,
+        progress.states,
+      ) as TeamId;
+      if (next !== team) {
+        setTurn(next);
+        teamHangmanProgressRef.current = { ...progress, turn: next };
+        setTeamHangmanProgress(teamHangmanProgressRef.current);
+      }
+      return;
+    }
+    if (wheelPoolForTurn(team).length > 0) return;
+    const other = nextActiveTeam(
+      team,
+      progress.teamComplete,
+      teamCountRef.current,
+      progress.states,
+    ) as TeamId;
+    if (other !== team && wheelPoolForTurn(other).length > 0) {
+      setTurn(other);
+      teamHangmanProgressRef.current = { ...progress, turn: other };
+      setTeamHangmanProgress(teamHangmanProgressRef.current);
+    }
+  }
+
+  function nextTurnWithPlayers(from: TeamId, spins: number[]): TeamId | null {
+    let next = passTurn(from, spins);
+    if (next == null) return null;
+    for (let step = 0; step < teamCount; step++) {
+      if (timeBankMatch && teamEliminatedRef.current[next]) {
+        next = ((next + 1) % teamCount) as TeamId;
+        continue;
+      }
+      if (teamHasUnspunPlayers(next)) return next;
+      next = ((next + 1) % teamCount) as TeamId;
+    }
+    if (!anyUnspunPlayers()) {
+      finishRoundModeIfDone();
+      return null;
+    }
+    next = passTurn(from, spins);
+    return next;
+  }
+
+  function eligiblePlayers(): Player[] {
+    // Live pool from refs so Play / round-reset stay in sync before the next render.
+    return wheelPoolForTurn(turnRef.current);
+  }
+
+  function landOnPlayer(landed: Player, playSound = true) {
+    stopSpinBed();
+    lastKidRef.current = landed.name;
+    setPicked(landed);
+    setPrompt(null);
+    setRevealStep(0);
+    setScene("landed");
+    if (playSound) void playNameLock();
   }
 
   function landFromPhysics(deg: number) {
@@ -1056,30 +1542,175 @@ function WheelPage() {
       return;
     }
     const idx = winnerIndex(deg, poolPlayers.length);
-    const landed = poolPlayers[idx] ?? poolPlayers[0]!;
-    lastKidRef.current = landed.name;
-    setPicked(landed);
-    setPrompt(null);
-    setRevealStep(0);
-    setScene("landed");
-    void playNameLock();
+    landOnPlayer(poolPlayers[idx] ?? poolPlayers[0]!);
   }
   landRef.current = landFromPhysics;
 
+  function beginHangmanRound(): boolean {
+    const player = pickedRef.current;
+    const progress = ensureHangmanProgress();
+    if (!player || !progress) return false;
+    if (!progress.states[player.team]) {
+      flashNote("Could not load this team's word — restart the match.");
+      return false;
+    }
+    void primeWheelAudio();
+    let next = noteFirstPlayer(progress, player.team, player.name);
+    next = beginPlayerStreak(next);
+    if (next.turn !== turnRef.current) setTurn(next.turn as TeamId);
+    teamHangmanProgressRef.current = next;
+    setTeamHangmanProgress(next);
+    void playAnswerReveal();
+    setScene("exiting");
+    window.setTimeout(() => {
+      if (deskOpenRef.current) return;
+      setScene("hangman");
+    }, 480);
+    return true;
+  }
+
+  function returnHangmanToWheel(nextTurn: TeamId) {
+    setTurn(nextTurn);
+    setPicked(null);
+    pickedRef.current = null;
+    angleRef.current = 0;
+    setAngle(0);
+    physicsRef.current?.reset(0);
+    setScene("wheel");
+  }
+
+  function continueHangmanMatchWinner() {
+    const result = hangmanPendingWinner;
+    if (result == null) return;
+    setHangmanPendingWinner(null);
+    finishHangmanMatch(result);
+  }
+
+  function onHangmanGuess(letter: string) {
+    const progress = teamHangmanProgressRef.current;
+    const player = pickedRef.current;
+    if (!progress || !player || sceneRef.current !== "hangman") return;
+    if (hangmanAdvanceTimer.current != null) return;
+
+    const out = applyTeamHangmanGuess(progress, player.team, player.name, letter);
+    if (out.alreadyGuessed) return;
+
+    teamHangmanProgressRef.current = out.progress;
+    setTeamHangmanProgress(out.progress);
+
+    const wordDone = Boolean(out.progress.states[player.team]?.won);
+
+    if (out.correct) {
+      setHangmanPopKey(letter.toUpperCase());
+      window.setTimeout(() => setHangmanPopKey(null), 320);
+      if (wordDone || out.winner != null) void playCorrect();
+      else void playLetterCorrect();
+    } else {
+      setHangmanShake(true);
+      window.setTimeout(() => setHangmanShake(false), 420);
+      void playLetterWrong();
+    }
+
+    if (out.winner != null && out.correct) {
+      afterHangmanAnswer(() => setHangmanPendingWinner(out.winner as TeamId | "draw"));
+      return;
+    }
+
+    if (out.correct && wordDone && out.switchTeam) {
+      const teamState = out.progress.states[player.team]!;
+      afterHangmanAnswer(() => {
+        setHangmanBeat({
+          team: player.team,
+          playerName: player.name,
+          letter: letter.toUpperCase(),
+          wrongCount: teamState.wrongCount,
+          maxWrong: teamState.maxWrongGuesses,
+          lost: false,
+          solved: true,
+          nextTurn: out.progress.turn as TeamId,
+        });
+        setScene("hangmanBeat");
+      });
+      return;
+    }
+
+    if (out.removePlayer) {
+      markWheelSpun(player.name);
+      const teamState = out.progress.states[player.team]!;
+      const matchWinner = out.winner != null ? (out.winner as TeamId | "draw") : undefined;
+      afterHangmanAnswer(() => {
+        void playMiss();
+        if (matchWinner != null) void playFanfare();
+        setHangmanBeat({
+          team: player.team,
+          playerName: player.name,
+          letter: letter.toUpperCase(),
+          wrongCount: teamState.wrongCount,
+          maxWrong: teamState.maxWrongGuesses,
+          lost: teamState.lost,
+          nextTurn: out.progress.turn as TeamId,
+          matchWinner,
+        });
+        setScene("hangmanBeat");
+      });
+    }
+  }
+
+  /** Hold the play screen so the class sees the answer land before the next page. */
+  function afterHangmanAnswer(next: () => void) {
+    clearHangmanAdvance();
+    setHangmanAdvancing(true);
+    hangmanAdvanceTimer.current = window.setTimeout(() => {
+      hangmanAdvanceTimer.current = null;
+      setHangmanAdvancing(false);
+      if (sceneRef.current !== "hangman") return;
+      next();
+    }, HANGMAN_ANSWER_HOLD_MS);
+  }
+
+  function clearHangmanAdvance() {
+    if (hangmanAdvanceTimer.current != null) {
+      window.clearTimeout(hangmanAdvanceTimer.current);
+      hangmanAdvanceTimer.current = null;
+    }
+    setHangmanAdvancing(false);
+  }
+
   function playLanded() {
-    if (scene !== "landed" || !picked || deskOpen) return;
-    const poolPlayers = eligiblePlayers();
-    if (!poolPlayers.length) return;
+    if (sceneRef.current !== "landed" || !pickedRef.current || deskOpenRef.current) return;
+
+    if (hangmanMatch) {
+      const progress = ensureHangmanProgress();
+      if (!progress) return;
+      if (turnRef.current !== progress.turn) setTurn(progress.turn as TeamId);
+    }
+
+    let poolPlayers = eligiblePlayers();
+    if (!poolPlayers.length && hangmanMatch) {
+      resolveHangmanWheelPool();
+      poolPlayers = eligiblePlayers();
+    }
+    if (!poolPlayers.length) {
+      if (hangmanMatch) flashNote("No players left on the wheel for this team.");
+      return;
+    }
+
     // Prefer the name already locked at rest if they are still on the disc;
     // only re-resolve from angle when the pool changed (e.g. elimination).
-    let landed = poolPlayers.find((p) => p.name === picked.name) ?? null;
+    let landed = poolPlayers.find((p) => p.name === pickedRef.current!.name) ?? null;
     if (!landed) {
-      const deg = physicsRef.current?.angleDeg ?? angle;
+      const deg = physicsRef.current?.angleDeg ?? angleRef.current;
       const idx = winnerIndex(deg, poolPlayers.length);
       landed = poolPlayers[idx] ?? poolPlayers[0]!;
       setPicked(landed);
+      pickedRef.current = landed;
       lastKidRef.current = landed.name;
     }
+    if (hangmanMatch) {
+      beginHangmanRound();
+      return;
+    }
+    if (rosterOnce && !hangmanMatch) markWheelSpun(landed.name);
     const next = pickPrompt(pool, usedWordIds, settings.askDirection);
     setPrompt(next);
     if (next) {
@@ -1096,61 +1727,109 @@ function WheelPage() {
     }, 720);
   }
 
-  function skipLanded() {
-    if (scene !== "landed" || !picked || deskOpen) return;
-    if (timeBankMatch) {
-      const penalty = settings.skipPenaltySeconds;
-      if (teamsOn) {
-        const team = picked.team;
-        const result = applySkipPenalty(
-          banksRef.current[team] ?? 0,
-          penalty,
-          settings.bufferSeconds,
-          Boolean(teamInBufferRef.current[team]),
-        );
-        const nextBanks = [...banksRef.current];
-        nextBanks[team] = result.bank;
-        banksRef.current = nextBanks;
-        setBanks(nextBanks);
-        const nextBuf = [...teamInBufferRef.current];
-        nextBuf[team] = result.inBufferZone;
-        teamInBufferRef.current = nextBuf;
-        setTeamInBuffer(nextBuf);
-      } else {
-        const result = applySkipPenalty(
-          playerBanksRef.current[picked.name] ?? 0,
-          penalty,
-          settings.bufferSeconds,
-          Boolean(playerInBufferRef.current[picked.name]),
-        );
-        const nextBanks = { ...playerBanksRef.current, [picked.name]: result.bank };
-        playerBanksRef.current = nextBanks;
-        setPlayerBanks(nextBanks);
-        const nextBuf = {
-          ...playerInBufferRef.current,
-          [picked.name]: result.inBufferZone,
-        };
-        playerInBufferRef.current = nextBuf;
-        setPlayerInBuffer(nextBuf);
-      }
+  function applySkipTimePenalty(forPlayer: Player) {
+    if (!timeBankMatch) return;
+    const penalty = settings.skipPenaltySeconds;
+    if (teamsPlay) {
+      const team = forPlayer.team;
+      const result = applySkipPenalty(
+        banksRef.current[team] ?? 0,
+        penalty,
+        settings.bufferSeconds,
+        Boolean(teamInBufferRef.current[team]),
+      );
+      const nextBanks = [...banksRef.current];
+      nextBanks[team] = result.bank;
+      banksRef.current = nextBanks;
+      setBanks(nextBanks);
+      const nextBuf = [...teamInBufferRef.current];
+      nextBuf[team] = result.inBufferZone;
+      teamInBufferRef.current = nextBuf;
+      setTeamInBuffer(nextBuf);
+    } else {
+      const result = applySkipPenalty(
+        playerBanksRef.current[forPlayer.name] ?? 0,
+        penalty,
+        settings.bufferSeconds,
+        Boolean(playerInBufferRef.current[forPlayer.name]),
+      );
+      const nextBanks = { ...playerBanksRef.current, [forPlayer.name]: result.bank };
+      playerBanksRef.current = nextBanks;
+      setPlayerBanks(nextBanks);
+      const nextBuf = {
+        ...playerInBufferRef.current,
+        [forPlayer.name]: result.inBufferZone,
+      };
+      playerInBufferRef.current = nextBuf;
+      setPlayerInBuffer(nextBuf);
     }
+  }
+
+  function returnToWheelAfterSkip() {
     setPicked(null);
+    pickedRef.current = null;
     setPrompt(null);
     setRevealStep(0);
+    setAnswerOpen(false);
     setScene("wheel");
     spin();
+  }
+
+  function skipLanded() {
+    if (scene !== "landed" || !picked || deskOpen) return;
+    if (hangmanMatch) {
+      skipHangmanTurnFromLanded();
+      return;
+    }
+    applySkipTimePenalty(picked);
+    returnToWheelAfterSkip();
+  }
+
+  function skipQuestion() {
+    if (scene !== "question" || !picked || deskOpen) return;
+    applySkipTimePenalty(picked);
+    returnToWheelAfterSkip();
+  }
+
+  /** Shy student — only from the post-spin landed screen (not during letter play). */
+  function skipHangmanTurnFromLanded() {
+    const progress = teamHangmanProgressRef.current;
+    const player = pickedRef.current;
+    if (!progress || !player || sceneRef.current !== "landed" || deskOpenRef.current) return;
+
+    const playedNames = { ...progress.playedNames, [player.name]: true };
+    const next: TeamHangmanProgress = {
+      ...progress,
+      playedNames,
+      wrongThisStreak: 0,
+    };
+    teamHangmanProgressRef.current = next;
+    setTeamHangmanProgress(next);
+    markWheelSpun(player.name);
+
+    setPicked(null);
+    pickedRef.current = null;
+    returnHangmanToWheel(progress.turn as TeamId);
   }
 
   function spin() {
     if (!started || deskOpen || scene === "spinning" || scene === "winner") return;
     if (scene !== "wheel" && scene !== "landed") return;
-    if (!eligiblePlayers().length) return;
+    if (scene === "hangman") return;
+    void primeWheelAudio();
+    resolveWheelPool();
+    const poolPlayers = eligiblePlayers();
+    if (!poolPlayers.length) return;
+    if (poolPlayers.length === 1) {
+      landOnPlayer(poolPlayers[0]!);
+      return;
+    }
     setScene("spinning");
     setPicked(null);
     setPrompt(null);
     setRevealStep(0);
     void playWhoosh();
-    physicsRef.current?.spin();
+    physicsRef.current?.spin(settings.spinSeconds);
   }
 
   function finishTurn(nextScores: number[]) {
@@ -1187,7 +1866,7 @@ function WheelPage() {
           finishTimeBankTeamMatch();
           return;
         }
-        const nextTurn = passTurn(turnRef.current, nextTeamSpins);
+        const nextTurn = nextTurnWithPlayers(turnRef.current, nextTeamSpins);
         if (nextTurn == null) {
           finishTimeBankTeamMatch();
           return;
@@ -1203,17 +1882,19 @@ function WheelPage() {
           finishTimeBankSoloMatch(names);
           return;
         }
+        resolveWheelPool();
       }
       setPrompt(null);
       setRevealStep(0);
       setPicked(null);
       setShowKind(null);
       setShowPts(0);
+      if (finishRoundModeIfDone()) return;
       setScene("wheel");
       return;
     }
 
-    if (settings.winMode === "score") {
+    if (!roundMatch && settings.winMode === "score") {
       if (teamsOn) {
         const slice = nextScores.slice(0, teamCount);
         const spins = nextTeamSpins.slice(0, teamCount);
@@ -1222,7 +1903,7 @@ function WheelPage() {
           return;
         }
         if (reachedScoreToWin(slice, settings.scoreToWin)) {
-          const nextTurn = passTurn(turnRef.current, nextTeamSpins);
+          const nextTurn = nextTurnWithPlayers(turnRef.current, nextTeamSpins);
           if (nextTurn == null) {
             finishMatch(nextScores);
             return;
@@ -1236,6 +1917,7 @@ function WheelPage() {
           setPicked(null);
           setShowKind(null);
           setShowPts(0);
+          if (finishRoundModeIfDone()) return;
           setScene("wheel");
           return;
         }
@@ -1250,7 +1932,7 @@ function WheelPage() {
     }
 
     if (teamsOn) {
-      const nextTurn = passTurn(turnRef.current, nextTeamSpins);
+      const nextTurn = nextTurnWithPlayers(turnRef.current, nextTeamSpins);
       if (nextTurn == null) {
         finishMatch(nextScores);
         return;
@@ -1259,12 +1941,15 @@ function WheelPage() {
       angleRef.current = 0;
       setAngle(0);
       physicsRef.current?.reset(0);
+    } else {
+      resolveWheelPool();
     }
     setPrompt(null);
     setRevealStep(0);
     setPicked(null);
     setShowKind(null);
     setShowPts(0);
+    if (finishRoundModeIfDone()) return;
     setScene("wheel");
   }
 
@@ -1308,6 +1993,9 @@ function WheelPage() {
   }
 
   function willFinishAfterThisTurn(): boolean {
+    if (settings.removeFromWheelAfterTurn && !hangmanMatch && !timeBankMatch) {
+      return everyoneHadWheelTurn();
+    }
     if (timeBankMatch) {
       if (teamsOn) {
         return shouldEndTimeBankMatch(
@@ -1405,6 +2093,17 @@ function WheelPage() {
     if (!canMarkAnswer(scene, answerOpen) || !picked) return;
     if (timeBankMatch) {
       applyTimeBankEscape();
+      const when = Date.now();
+      if (teamsOn) {
+        setTeamScoredAt((prev) => {
+          const next = [...prev];
+          next[picked.team] = when;
+          return next;
+        });
+      } else {
+        playerScoredAtRef.current = { ...playerScoredAtRef.current, [picked.name]: when };
+        setPlayerScoredAt(playerScoredAtRef.current);
+      }
       void playCorrect();
       openShow("got", 0);
       return;
@@ -1431,6 +2130,7 @@ function WheelPage() {
 
   function unlockAnswer() {
     if (!canUnlockAnswer(scene, answerOpen) || !prompt) return;
+    void playAnswerReveal();
     setAnswerOpen(true);
   }
 
@@ -1438,35 +2138,18 @@ function WheelPage() {
     if (!prompt || !answerText) return;
     const plan = buildRevealPlan(answerText);
     if (!canRevealHint(scene, revealStep, plan, answerOpen)) return;
+    void playHint();
     setRevealStep((step) => step + 1);
   }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
-      if (e.code === "Space") {
-        e.preventDefault();
-        if (started && !panelOpen && scene === "wheel") spin();
-        if (started && !panelOpen && scene === "show") nextAfterShow();
-      }
-      if (scene === "landed") {
-        if (e.key === "p" || e.key === "P") playLanded();
-        if (e.key === "s" || e.key === "S") skipLanded();
-      }
-      if (scene === "question") {
-        if ((e.key === "r" || e.key === "R") && !answerOpen) revealHint();
-        if (e.key === "Enter" && !answerOpen) unlockAnswer();
-        if (e.key === "1" || e.key === "y" || e.key === "Y") markCorrect();
-        if (e.key === "2" || e.key === "n" || e.key === "N") markMiss();
-      }
-      if (scene === "show") {
-        if (e.key === "Enter" || e.key === "n" || e.key === "N") nextAfterShow();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  /** One spin per student: last name on the wheel — skip the spin and offer Play / Skip. */
+  useLayoutEffect(() => {
+    if (!rosterOnce || hangmanMatch || !started || deskOpen || scene !== "wheel") return;
+    resolveWheelPool();
+    const poolPlayers = wheelPoolForTurn(turnRef.current);
+    if (poolPlayers.length !== 1) return;
+    landOnPlayer(poolPlayers[0]!);
+  }, [rosterOnce, hangmanMatch, started, deskOpen, scene, wheelSpunNames, turn, players, teamsOn, teamCount]);
 
   const promptText = prompt ? (prompt.askFrench ? prompt.word.french : prompt.word.english) : null;
   const answerText = prompt ? (prompt.askFrench ? prompt.word.english : prompt.word.french) : null;
@@ -1476,7 +2159,10 @@ function WheelPage() {
       : "how do you say this in French?"
     : null;
 
-  const activeName = scene === "question" || scene === "landed" ? (picked?.name ?? null) : null;
+  const activeName =
+    scene === "question" || scene === "landed" || (scene === "exiting" && picked)
+      ? (picked?.name ?? null)
+      : null;
   const hintAvailable = answerText
     ? canRevealHint(scene, revealStep, buildRevealPlan(answerText), answerOpen)
     : false;
@@ -1498,7 +2184,148 @@ function WheelPage() {
     }, 700);
   }, []);
 
+  const finishHangmanIntro = useCallback(() => {
+    if (deskOpenRef.current) return;
+    setScene("entering");
+    window.setTimeout(() => {
+      if (deskOpenRef.current) return;
+      setScene("wheel");
+    }, 700);
+  }, []);
+
+  const regenerateHangmanWords = useCallback(() => {
+    if (deskOpenRef.current || sceneRef.current !== "hangmanIntro") return;
+    const settings = settingsRef.current;
+    const current = teamHangmanProgressRef.current;
+    const avoid = current ? Object.values(current.states).map((s) => s.wordId) : [];
+    const alloc = allocateHangmanTeamWords(
+      poolRef.current,
+      settings.askDirection,
+      settings.maxWrongGuesses,
+      teamCountRef.current,
+      { avoidWordIds: avoid },
+    );
+    if (!alloc) {
+      flashNote("Need more words in the lesson to pick a new fair set.");
+      return;
+    }
+    const progress = {
+      ...newTeamHangmanProgress(alloc.states),
+      turn: turnRef.current as TeamId,
+    };
+    teamHangmanProgressRef.current = progress;
+    setTeamHangmanProgress(progress);
+    const used = new Set(alloc.usedWordIds);
+    usedWordIdsRef.current = used;
+    setUsedWordIds(used);
+  }, []);
+
+  const finishHangmanBeat = useCallback(() => {
+    const progress = teamHangmanProgressRef.current;
+    const beat = hangmanBeat;
+    if (!progress) return;
+    const matchWinner = beat?.matchWinner;
+    setHangmanBeat(null);
+    if (matchWinner != null) {
+      finishHangmanMatch(matchWinner);
+      return;
+    }
+    returnHangmanToWheel(progress.turn as TeamId);
+  }, [finishHangmanMatch, hangmanBeat]);
+
   const playAgain = () => startGame();
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      /* unsupported or denied */
+    }
+  }, []);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (panelOpen && document.fullscreenElement) {
+      void exitFullscreenIfActive();
+    }
+  }, [panelOpen]);
+
+  function leaveMatch(to: "/home" | "/create") {
+    stopMatch();
+    void exitFullscreenIfActive();
+    navigate({ to });
+  }
+
+  function exitGame() {
+    setScoresOpen(false);
+    void exitFullscreenIfActive();
+    stopMatch();
+  }
+
+  keyboardActionsRef.current = {
+    spin,
+    nextAfterShow,
+    playLanded,
+    skipLanded,
+    skipQuestion,
+    skipHangmanTurnFromLanded,
+    revealHint,
+    unlockAnswer,
+    markCorrect,
+    markMiss,
+    toggleFullscreen,
+    exitGame,
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+      const startedNow = startedRef.current;
+      const panelOpenNow = panelOpenRef.current;
+      const sceneNow = sceneRef.current;
+      const answerOpenNow = answerOpenRef.current;
+      const act = keyboardActionsRef.current;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (startedNow && !panelOpenNow && sceneNow === "wheel") act.spin();
+        if (startedNow && !panelOpenNow && sceneNow === "show") act.nextAfterShow();
+      }
+      if (sceneNow === "landed") {
+        if (e.key === "p" || e.key === "P") act.playLanded();
+        if (e.key === "s" || e.key === "S") act.skipLanded();
+      }
+      if (sceneNow === "question") {
+        if ((e.key === "s" || e.key === "S") && !answerOpenNow) act.skipQuestion();
+        if ((e.key === "r" || e.key === "R") && !answerOpenNow) act.revealHint();
+        if (e.key === "Enter" && !answerOpenNow) act.unlockAnswer();
+        if (e.key === "1" || e.key === "y" || e.key === "Y") act.markCorrect();
+        if (e.key === "2" || e.key === "n" || e.key === "N") act.markMiss();
+      }
+      if (sceneNow === "show") {
+        if (e.key === "Enter" || e.key === "n" || e.key === "N") act.nextAfterShow();
+      }
+      if ((e.key === "f" || e.key === "F") && startedNow && !panelOpenNow) {
+        e.preventDefault();
+        void act.toggleFullscreen();
+      }
+      if (e.key === "Escape" && startedNow && sceneNow !== "winner") {
+        e.preventDefault();
+        act.exitGame();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function openSetup() {
     setScoresOpen(false);
@@ -1539,15 +2366,36 @@ function WheelPage() {
         ]),
       )
     : playerScores;
-  /** Alive contestants only — eliminated kids leave both board and wheel. */
-  const boardPlayers = timeBankMatch
-    ? players.filter((p) => !playerEliminated[p.name] && !(teamsOn && teamEliminated[p.team]))
-    : players;
-  const showScoreRail = started && scene !== "toss" && !deskOpen;
-  const teamCorners = teamsOn && teamCount === 2;
+  const boardPlayers = players;
+  /** Count the turn on screen now so a miss shows up faded before Next is pressed. */
+  const missOnScreen = scene === "show" && showKind === "miss" && picked != null;
+  const boardPlayerTurns =
+    missOnScreen && !teamsOn
+      ? { ...playerSpins, [picked.name]: (playerSpins[picked.name] ?? 0) + 1 }
+      : playerSpins;
+  const boardTeamTurns =
+    missOnScreen && teamsOn
+      ? teamSpins.map((n, i) => (i === picked.team ? n + 1 : n))
+      : teamSpins;
+  /** Time bank: eliminated contestants stay on the board, greyed at the bottom in the order they went out. */
+  const boardOutIds = timeBankMatch ? eliminationOrder : undefined;
+  const hangmanProjector =
+    hangmanMatch &&
+    playing &&
+    (scene === "hangmanIntro" || scene === "hangman" || scene === "hangmanBeat");
+  const showScoreRail =
+    started && scene !== "toss" && !deskOpen && !hangmanProjector;
+  const teamCorners = teamsOn && teamCount === 2 && !hangmanProjector;
 
   return (
-    <div className="relative h-dvh overflow-hidden bg-background text-foreground">
+    <div
+      className={[
+        "vocablab-wheel-play relative h-dvh overflow-hidden bg-background text-foreground",
+        hangmanProjector ? "is-hangman-projector" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       {showScoreRail ? (
         <div className="max-[40rem]:hidden">
           {teamCorners ? (
@@ -1565,10 +2413,13 @@ function WheelPage() {
               plusValue={scoreFly?.value ?? 0}
               activePlayer={scoreFly?.player ?? activeName}
               unit={timeBankMatch ? "s" : "pts"}
+              outIds={boardOutIds}
+              playerTurns={boardPlayerTurns}
+              teamTurns={boardTeamTurns}
             />
           ) : (
             <aside
-              className={`vocablab-score-rail pointer-events-none absolute bottom-28 left-0 top-0 z-30 w-[min(15rem,32vw)] overflow-x-hidden overflow-y-auto ${
+              className={`vocablab-score-rail pointer-events-none absolute bottom-28 left-0 z-30 w-[min(15rem,32vw)] overflow-x-hidden overflow-y-auto overscroll-contain ${
                 deskOpen ? "vocablab-play-layer is-away" : "vocablab-play-layer"
               }`}
               aria-label="Scores"
@@ -1587,6 +2438,9 @@ function WheelPage() {
                 plusValue={scoreFly?.value ?? 0}
                 activePlayer={scoreFly?.player ?? activeName}
                 unit={timeBankMatch ? "s" : "pts"}
+              outIds={boardOutIds}
+              playerTurns={boardPlayerTurns}
+              teamTurns={boardTeamTurns}
               />
             </aside>
           )}
@@ -1603,10 +2457,6 @@ function WheelPage() {
           onClick={openScores}
           disabled={deskOpen}
           className="vocablab-mobile-scores-btn absolute z-[60] rounded-full bg-secondary px-4 py-2.5 font-kids text-sm font-semibold text-secondary-foreground shadow-lg ring-1 ring-border disabled:opacity-40 min-[40.01rem]:hidden"
-          style={{
-            top: "max(0.75rem, env(safe-area-inset-top, 0px))",
-            right: "5.75rem",
-          }}
           aria-label="Show scores"
         >
           Scores
@@ -1632,13 +2482,39 @@ function WheelPage() {
           } as CSSProperties
         }
       >
-        <Link
-          to="/create"
-          className="absolute left-4 top-4 z-20 rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground hover:bg-muted/60 hover:text-foreground sm:text-[11px] sm:tracking-[0.2em]"
-          style={{ top: "max(1rem, env(safe-area-inset-top))" }}
-        >
-          &larr; Back
-        </Link>
+        {!playing && scene !== "winner" ? (
+          <Link
+            to="/create"
+            className="absolute left-4 top-4 z-20 rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground hover:bg-muted/60 hover:text-foreground sm:text-[11px] sm:tracking-[0.2em]"
+            style={{ top: "max(1rem, env(safe-area-inset-top))" }}
+          >
+            Close Activity
+          </Link>
+        ) : null}
+
+        {started && scene !== "winner" ? (
+          <button
+            type="button"
+            onClick={exitGame}
+            className="vocablab-exit-game-btn absolute z-[70] rounded-full bg-surface/60 px-2.5 py-1 font-kids text-xs font-semibold text-muted-foreground opacity-70 ring-1 ring-border/60 transition hover:bg-surface hover:text-foreground hover:opacity-100 focus-visible:opacity-100"
+            aria-label="Exit game"
+          >
+            Exit Game
+          </button>
+        ) : null}
+
+        {started && !panelOpen ? (
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="vocablab-fullscreen-btn absolute z-[60] flex items-center gap-1 rounded-full bg-surface/60 px-2.5 py-1 font-kids text-xs font-semibold text-muted-foreground opacity-70 ring-1 ring-border/60 transition hover:bg-surface hover:text-foreground hover:opacity-100 focus-visible:opacity-100"
+            aria-label={fullscreen ? "Exit full screen" : "Enter full screen"}
+            title={fullscreen ? "Exit full screen (F)" : "Full screen (F)"}
+          >
+            {fullscreen ? <Minimize2 className="size-3" aria-hidden /> : <Maximize2 className="size-3" aria-hidden />}
+            <span className="hidden min-[30rem]:inline">{fullscreen ? "Exit" : "Full screen"}</span>
+          </button>
+        ) : null}
 
         <div
           className={`relative flex w-full min-h-0 flex-1 flex-col items-center justify-center self-stretch px-2 pt-1 ${
@@ -1662,24 +2538,37 @@ function WheelPage() {
               />
             </div>
           ) : null}
-          {started && scene === "landed" && picked ? (
-            <p
-              className={`absolute font-kids font-semibold tracking-tight ${
+          {turnGreeting && picked ? (
+            <div
+              className={`absolute z-10 flex max-w-[92vw] flex-col items-center text-balance text-center font-kids font-semibold tracking-tight text-foreground ${
                 deskOpen ? "vocablab-play-layer is-away" : "vocablab-play-layer"
               }`}
               style={{
-                fontSize: "clamp(3rem, 8vw, 6.5rem)",
-                color: "oklch(0.99 0 0)",
-                WebkitTextStroke: "2px oklch(0.16 0.03 80)",
-                paintOrder: "stroke fill",
-                animation: deskOpen
-                  ? undefined
-                  : "vocablab-name-spot 0.55s cubic-bezier(0.2, 1.4, 0.3, 1) both",
-                textShadow: "0 10px 28px oklch(0.2 0.05 80 / 40%)",
+                animation:
+                  deskOpen || scene === "exiting"
+                    ? undefined
+                    : "vocablab-name-spot 0.55s cubic-bezier(0.2, 1.4, 0.3, 1) both",
               }}
+              role="status"
+              aria-live="polite"
             >
-              {picked.name}
-            </p>
+              <p
+                style={{
+                  fontSize:
+                    picked.name.length > 20
+                      ? "clamp(2.5rem, 6vw, 5rem)"
+                      : picked.name.length > 14
+                        ? "clamp(3rem, 7.5vw, 6rem)"
+                        : "clamp(3.5rem, 9.5vw, 8rem)",
+                  lineHeight: 1.05,
+                  color: nameColor,
+                  textShadow: "0 10px 28px oklch(0.2 0.05 80 / 25%)",
+                }}
+              >
+                {picked.name}
+              </p>
+              <p style={{ fontSize: "clamp(2rem, 5vw, 4rem)", lineHeight: 1.1 }}>your turn!</p>
+            </div>
           ) : null}
           {started && scene === "question" ? (
             <div
@@ -1708,6 +2597,7 @@ function WheelPage() {
                 onHint={revealHint}
                 onCorrect={markCorrect}
                 onMiss={markMiss}
+                onSkip={skipQuestion}
               />
             </div>
           ) : null}
@@ -1736,7 +2626,89 @@ function WheelPage() {
                 deskOpen ? "vocablab-play-layer is-away" : "vocablab-play-layer"
               }`}
             >
-              <TeamToss teams={palettes} winner={tossWinner} onDone={finishToss} />
+              <TeamToss teams={palettes.slice(0, teamCount)} winner={tossWinner} onDone={finishToss} />
+            </div>
+          ) : null}
+
+          {started && scene === "hangmanIntro" && teamHangmanProgress ? (
+            <div
+              className={`vocablab-hangman-stage vocablab-hangman-play absolute inset-0 z-10 flex ${
+                deskOpen ? "vocablab-play-layer is-away" : "vocablab-play-layer"
+              }`}
+            >
+              <HangmanMatchIntro
+                teams={palettes.slice(0, teamCount).map((p) => ({ label: p.label, fill: p.fill }))}
+                states={teamHangmanProgress.states}
+                onDone={finishHangmanIntro}
+                onRegenerateWords={regenerateHangmanWords}
+              />
+            </div>
+          ) : null}
+
+          {started && scene === "hangman" && teamHangmanProgress && picked ? (
+            <div className="vocablab-hangman-stage vocablab-hangman-play absolute inset-0 z-10 flex flex-col">
+              <HangmanMatchPlay
+                progress={teamHangmanProgress}
+                teams={palettes.slice(0, teamCount).map((p) => ({ label: p.label, fill: p.fill }))}
+                activeTeam={picked.team}
+                playerName={picked.name}
+                teamColor={(palettes[picked.team] ?? palettes[0])!.fill}
+                gallowsStyle={settings.hangmanGallowsStyle}
+                popKey={hangmanPopKey}
+                shake={hangmanShake}
+                onGuess={onHangmanGuess}
+                inputLocked={hangmanPendingWinner != null || hangmanAdvancing}
+              />
+              {hangmanPendingWinner != null ? (
+                <div className="vocablab-hangman-teacher-gate">
+                  <div className="vocablab-hangman-teacher-gate-card font-kids">
+                    <p className="vocablab-hangman-teacher-gate-title">
+                      {hangmanPendingWinner === "draw"
+                        ? `${joinLabels(
+                            hangmanTeamPlaces(teamHangmanProgress, "draw")
+                              .filter((p) => p.place === 1)
+                              .map((p) => (palettes[p.team] ?? palettes[0])!.label),
+                          )} share 1st place!`
+                        : `${(palettes[hangmanPendingWinner] ?? palettes[0])!.label} wins the match`}
+                    </p>
+                    <p className="vocablab-hangman-teacher-gate-sub">Word complete — tap when the class is ready</p>
+                    <button
+                      type="button"
+                      onClick={continueHangmanMatchWinner}
+                      className="vocablab-hangman-continue-btn mt-5 rounded-full bg-primary px-12 py-4 font-kids text-2xl font-semibold text-primary-foreground shadow-lg sm:px-16 sm:py-5 sm:text-3xl"
+                    >
+                      Continue
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {started && scene === "hangmanBeat" && teamHangmanProgress && hangmanBeat ? (
+            <div className="vocablab-hangman-stage vocablab-hangman-play absolute inset-0 z-10 flex flex-col">
+              <HangmanTurnBeat
+                teams={palettes.slice(0, teamCount).map((p) => ({ label: p.label, fill: p.fill }))}
+                states={teamHangmanProgress.states}
+                activeTeam={hangmanBeat.team}
+                playerName={hangmanBeat.playerName}
+                letter={hangmanBeat.letter}
+                wrongCount={hangmanBeat.wrongCount}
+                maxWrong={hangmanBeat.maxWrong}
+                lost={hangmanBeat.lost}
+                solved={hangmanBeat.solved ?? false}
+                nextTeam={hangmanBeat.nextTurn}
+                gallowsStyle={settings.hangmanGallowsStyle}
+                matchWinner={hangmanBeat.matchWinner ?? null}
+                winnerLabel={
+                  typeof hangmanBeat.matchWinner === "number"
+                    ? (palettes[hangmanBeat.matchWinner] ?? palettes[0])!.label
+                    : hangmanBeat.matchWinner === "draw"
+                      ? "Draw"
+                      : undefined
+                }
+                onDone={finishHangmanBeat}
+              />
             </div>
           ) : null}
         </div>
@@ -1854,8 +2826,10 @@ function WheelPage() {
               plusValue={scoreFly?.value ?? 0}
               activePlayer={scoreFly?.player ?? activeName}
               unit={timeBankMatch ? "s" : "pts"}
+              outIds={boardOutIds}
+              playerTurns={boardPlayerTurns}
+              teamTurns={boardTeamTurns}
               variant="sheet"
-              includeZeros
             />
           </div>
         </div>
@@ -1904,6 +2878,7 @@ function WheelPage() {
             onTeamPaste={pasteTeam}
             onSplit={() => syncNamesIntoTeams(namesText)}
             canStart={canStart}
+            startHint={startHint}
             started={started}
             showRestart={started && teamsOn !== matchTeamsOn}
             onStart={startGame}
@@ -1911,10 +2886,12 @@ function WheelPage() {
             onReset={resetDesk}
             poolCount={pool.length}
             lessons={lessons}
+            otherModeLessonCount={otherModeLessonCount}
             activeLesson={activeLesson}
             onLoadLesson={loadLesson}
             saveNote={saveNote}
             playMode={settings.gameMode}
+            teamsRequired={hangmanMatch}
             playModeOpts={{
               winMode: settings.winMode,
               scoreToWin: settings.scoreToWin,
@@ -1934,8 +2911,40 @@ function WheelPage() {
           palettes={palettes}
           teamCount={teamCount}
           onAgain={playAgain}
+          onHome={() => leaveMatch("/home")}
+          onExit={() => leaveMatch("/create")}
           away={deskOpen}
           timeBank={timeBankMatch}
+          hangmanWin={hangmanMatch}
+          hangmanSubtitle={
+            hangmanMatch && teamHangmanProgress
+              ? hangmanMatchWinSubtitle(
+                  teamHangmanProgress,
+                  winner,
+                  (t) => (palettes[t] ?? palettes[0])!.label,
+                )
+              : null
+          }
+          hangmanStandings={
+            hangmanMatch && teamHangmanProgress
+              ? hangmanTeamStandings(teamHangmanProgress, players)
+              : null
+          }
+          hangmanPlaces={
+            hangmanMatch && teamHangmanProgress
+              ? hangmanTeamPlaces(teamHangmanProgress, winner)
+              : null
+          }
+          hangmanWords={
+            hangmanMatch && teamHangmanProgress
+              ? Object.fromEntries(
+                  Object.entries(teamHangmanProgress.states).map(([team, state]) => [
+                    Number(team),
+                    { word: revealedWord(state), clue: state.clue },
+                  ]),
+                )
+              : null
+          }
         />
       ) : null}
     </div>
@@ -1962,6 +2971,7 @@ function QuestionStage({
   onHint,
   onCorrect,
   onMiss,
+  onSkip,
 }: {
   name: string;
   teamColor: string;
@@ -1983,6 +2993,7 @@ function QuestionStage({
   onHint: () => void;
   onCorrect: () => void;
   onMiss: () => void;
+  onSkip: () => void;
 }) {
   const HINT_AMBER = "oklch(0.74 0.16 58)";
   const questionLang: "en" | "fr" = askFrench ? "fr" : "en";
@@ -2044,17 +3055,34 @@ function QuestionStage({
                 Miss it
               </button>
             </>
-          ) : hintAvailable ? (
-            <button
-              type="button"
-              onClick={onHint}
-              className="vocablab-round-act"
-              style={{ background: HINT_AMBER, color: "oklch(0.995 0 0)" }}
-            >
-              Hint
-            </button>
           ) : (
-            <span className="vocablab-round-act vocablab-round-act-ghost" aria-hidden="true" />
+            <>
+              <button
+                type="button"
+                onClick={onSkip}
+                className="vocablab-round-act bg-surface text-foreground ring-1 ring-border"
+              >
+                Skip
+              </button>
+              <button
+                type="button"
+                onClick={onUnlock}
+                className="vocablab-round-act"
+                style={{ background: ANSWER_GREEN, color: "oklch(0.995 0 0)" }}
+              >
+                Reveal
+              </button>
+              {hintAvailable ? (
+                <button
+                  type="button"
+                  onClick={onHint}
+                  className="vocablab-round-act"
+                  style={{ background: HINT_AMBER, color: "oklch(0.995 0 0)" }}
+                >
+                  Hint
+                </button>
+              ) : null}
+            </>
           )}
         </div>
 
@@ -2156,6 +3184,12 @@ function ResultShow({
   );
 }
 
+function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th"}`;
+}
+
 function WinOverlay({
   winner,
   soloPodium,
@@ -2164,8 +3198,15 @@ function WinOverlay({
   palettes,
   teamCount = 2,
   onAgain,
+  onHome,
+  onExit,
   away = false,
   timeBank = false,
+  hangmanWin = false,
+  hangmanSubtitle = null,
+  hangmanStandings = null,
+  hangmanPlaces = null,
+  hangmanWords = null,
 }: {
   winner: TeamId | "draw" | null;
   soloPodium: RankedEntry[] | null;
@@ -2174,8 +3215,15 @@ function WinOverlay({
   palettes: ReturnType<typeof colorById>[];
   teamCount?: number;
   onAgain: () => void;
+  onHome: () => void;
+  onExit: () => void;
   away?: boolean | undefined;
   timeBank?: boolean;
+  hangmanWin?: boolean;
+  hangmanSubtitle?: string | null;
+  hangmanStandings?: Record<number, HangmanStandingRow[]> | null;
+  hangmanPlaces?: HangmanTeamPlace[] | null;
+  hangmanWords?: Record<number, { word: string; clue: string }> | null;
 }) {
   const solo = Boolean(soloPodium?.length);
   const firstSolo = soloPodium?.[0];
@@ -2194,7 +3242,13 @@ function WinOverlay({
       ? "It’s a tie for 1st"
       : `${firstSolo?.id ?? "Player"} wins`
     : isDraw
-      ? "It’s a draw"
+      ? hangmanWin && hangmanPlaces && hangmanPlaces.filter((p) => p.place === 1).length > 1
+        ? `${joinLabels(
+            hangmanPlaces
+              .filter((p) => p.place === 1)
+              .map((p) => palettes[p.team]?.label ?? "Team"),
+          )} share 1st place`
+        : "It’s a draw"
       : `${(winTeam != null ? palettes[winTeam]?.label : null) ?? "Team"} wins`;
 
   const accent = (winPalette && "fill" in winPalette ? winPalette.fill : null) ?? "oklch(0.84 0.14 88)";
@@ -2226,6 +3280,16 @@ function WinOverlay({
     return () => window.clearTimeout(id);
   }, [away]);
 
+  const hangmanMaxPlayers = hangmanStandings
+    ? Math.max(1, ...Object.values(hangmanStandings).map((rows) => rows.length))
+    : 1;
+  const hangmanTeamRows = (hangmanPlaces?.length ?? 0) > 3 ? 2 : 1;
+  const hangmanListCols = hangmanMaxPlayers > 10 ? 2 : 1;
+  const hangmanListRows = Math.max(
+    hangmanTeamRows > 1 ? 4 : 6,
+    Math.ceil(hangmanMaxPlayers / hangmanListCols),
+  );
+
   const scoreLine = solo
     ? null
     : palettes
@@ -2247,9 +3311,13 @@ function WinOverlay({
     >
       <div className="vocablab-win-glow" aria-hidden />
       <Fireworks colors={fireworkColors} />
-      <div className="vocablab-win-copy relative z-10 flex flex-col items-center px-6 text-center">
+      <div
+        className={`vocablab-win-copy relative z-10 flex flex-col items-center px-6 text-center${
+          hangmanWin ? " is-hangman" : ""
+        }`}
+      >
         <p className="vocablab-win-kicker font-kids font-semibold uppercase tracking-[0.28em]">
-          {solo ? "Final results" : isDraw ? "Match complete" : "Winner"}
+          {solo ? "Final results" : hangmanWin ? "Hangman" : isDraw ? "Match complete" : "Winner"}
         </p>
         <p className="vocablab-win-title font-kids font-semibold tracking-tight">{title}</p>
         {solo && soloPodium ? (
@@ -2277,12 +3345,90 @@ function WinOverlay({
               );
             })}
           </ul>
+        ) : hangmanWin ? (
+          <>
+            <p className="vocablab-win-hangman-sub font-kids font-semibold">
+              {hangmanSubtitle ?? "First team to complete their word wins."}
+            </p>
+            {winTeam != null && hangmanWords?.[winTeam]?.word ? (
+              <p
+                className="vocablab-win-hangman-word font-kids font-bold"
+                style={{ ["--team-color"]: palettes[winTeam]?.fill } as CSSProperties}
+              >
+                {hangmanWords[winTeam]!.word}
+              </p>
+            ) : null}
+            {hangmanStandings && hangmanPlaces ? (
+              <div
+                className={`vocablab-win-teams${hangmanTeamRows > 1 ? " is-two-rows" : ""}`}
+                style={
+                  {
+                    ["--win-team-cols"]: Math.min(hangmanPlaces.length, 3),
+                    ["--win-list-cols"]: hangmanListCols,
+                    ["--win-rows"]: hangmanListRows,
+                  } as CSSProperties
+                }
+              >
+                {hangmanPlaces.map(({ team, place }) => {
+                    const palette = palettes[team] ?? palettes[0]!;
+                    const rows = hangmanStandings[team] ?? [];
+                    const first = place === 1;
+                    return (
+                      <section
+                        key={team}
+                        className={`vocablab-win-team font-kids${first ? " is-first" : ""}`}
+                        style={{ ["--team-color"]: palette.fill } as CSSProperties}
+                      >
+                        <header className="vocablab-win-team-head">
+                          <span className="vocablab-win-team-name">{palette.label}</span>
+                          <span className={`vocablab-win-team-badge is-place-${Math.min(place, 4)}`}>
+                            {ordinal(place)} place
+                          </span>
+                        </header>
+                        {hangmanWords?.[team]?.word ? (
+                          <p className="vocablab-win-team-word">
+                            <span className="vocablab-win-team-word-text">{hangmanWords[team]!.word}</span>
+                            <span className="vocablab-win-team-word-clue">{hangmanWords[team]!.clue}</span>
+                          </p>
+                        ) : null}
+                        <ol className="vocablab-win-team-list">
+                          {rows.map((row, idx) => (
+                            <li
+                              key={row.name}
+                              className={`vocablab-win-team-row${
+                                idx < 3 && row.correct > 0 ? ` is-top is-top-${idx + 1}` : ""
+                              }`}
+                            >
+                              <span className="vocablab-win-team-place tabular-nums">{idx + 1}</span>
+                              <span className="vocablab-win-team-player">{row.name}</span>
+                              <span className="vocablab-win-team-pts tabular-nums">
+                                {row.correct} {row.correct === 1 ? "letter" : "letters"}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      </section>
+                    );
+                  })}
+              </div>
+            ) : null}
+          </>
         ) : (
           <p className="vocablab-win-score mt-5 font-kids font-semibold tabular-nums">{scoreLine}</p>
         )}
-        <button type="button" onClick={onAgain} className="vocablab-win-again font-kids font-semibold">
-          Play again
-        </button>
+        <div className="vocablab-win-actions">
+          <button type="button" onClick={onAgain} className="vocablab-win-again font-kids font-semibold">
+            Play again
+          </button>
+          <div className="vocablab-win-exit-row">
+            <button type="button" onClick={onExit} className="vocablab-win-exit font-kids font-semibold">
+              Activity
+            </button>
+            <button type="button" onClick={onHome} className="vocablab-win-exit font-kids font-semibold">
+              Home
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

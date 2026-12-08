@@ -17,6 +17,16 @@ CREATE TABLE IF NOT EXISTS teachers (
 CREATE UNIQUE INDEX IF NOT EXISTS teachers_email_lower_idx
   ON teachers (lower(email));
 
+-- Sign in with email or username; either may be missing but not both (enforced in the app).
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS username text;
+ALTER TABLE teachers ALTER COLUMN email DROP NOT NULL;
+UPDATE teachers
+  SET username = lower(email), email = NULL, updated_at = now()
+  WHERE username IS NULL AND email IS NOT NULL AND position('@' in email) = 0;
+
+CREATE UNIQUE INDEX IF NOT EXISTS teachers_username_lower_idx
+  ON teachers (lower(username));
+
 CREATE TABLE IF NOT EXISTS teacher_invites (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email       text NOT NULL,

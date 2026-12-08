@@ -1,10 +1,36 @@
 /**
  * Idempotent seed of the primary teacher account.
- * Usage: node --experimental-strip-types deploy/seed-teacher.mjs
+ * Usage: npm run db:seed
  * Env: DATABASE_URL or DATABASE_URL_HOST, optional SEED_TEACHER_*
  */
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { hash } from "@node-rs/argon2";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+function loadDotEnv(filePath) {
+  if (!existsSync(filePath)) return;
+  for (const line of readFileSync(filePath, "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    if (process.env[key] !== undefined) continue;
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    process.env[key] = val;
+  }
+}
+
+loadDotEnv(join(root, ".env"));
+loadDotEnv(join(root, ".env.local"));
 
 const url = process.env.DATABASE_URL_HOST || process.env.DATABASE_URL;
 if (!url) {

@@ -11,7 +11,13 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "node --experimental-strip-types --import ./scripts/register-node-test-aliases.mjs --test src/lib/wheel-answer-reveal.test.ts src/lib/wheel-math.test.ts src/lib/wheel-scoring.test.ts src/lib/wheel-score-race.test.ts src/lib/wheel-turn-flow.test.ts src/lib/wheel-prompt.test.ts src/lib/vocab-filter.test.ts src/lib/vocab-backup.test.ts src/lib/wheel-time-bank.test.ts src/lib/wheel-play-mode.test.ts src/lib/wheel-modes.test.ts src/lib/parse-names.test.ts src/lib/teacher-session.test.ts src/lib/game-settings.test.ts src/lib/wheel-lessons.test.ts src/lib/word-patches.test.ts src/lib/word-image.test.ts src/lib/team-colors.test.ts src/lib/vocab-data.test.ts src/lib/wheel-game-sim.test.ts"
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "db:seed": "node deploy/seed-teacher.mjs",
+    "db:setup": "npm run db:migrate && npm run db:seed",
+    "test": "node --experimental-strip-types --import ./scripts/register-node-test-aliases.mjs --test src/lib/wheel-answer-reveal.test.ts src/lib/wheel-math.test.ts src/lib/wheel-label-fit.test.ts src/lib/wheel-scoring.test.ts src/lib/wheel-score-race.test.ts src/lib/wheel-turn-flow.test.ts src/lib/wheel-prompt.test.ts src/lib/vocab-filter.test.ts src/lib/vocab-backup.test.ts src/lib/wheel-time-bank.test.ts src/lib/wheel-play-mode.test.ts src/lib/wheel-modes.test.ts src/lib/parse-names.test.ts src/lib/teacher-session.test.ts src/lib/game-settings.test.ts src/lib/wheel-lessons.test.ts src/lib/word-patches.test.ts src/lib/word-image.test.ts src/lib/team-colors.test.ts src/lib/vocab-data.test.ts src/lib/wheel-game-sim.test.ts src/lib/hangman-engine.test.ts src/lib/hangman-wordline.test.ts src/lib/hangman-words.test.ts src/lib/hangman-scoring.test.ts src/lib/hangman-picker.test.ts src/lib/hangman-lessons.test.ts src/lib/hangman-team-match.test.ts src/lib/hangman-gallows-visual.test.ts src/lib/team-roster-draft.test.ts src/lib/teacher-login.test.ts src/lib/lesson-cache-scope.test.ts",
+    "test:e2e": "node scripts/run-playwright.mjs",
+    "test:full": "npm test && npm run test:e2e",
+    "test:loop": "node scripts/e2e-loop.mjs 20"
   },
   "overrides": {
     "rolldown": "1.2.1"
@@ -76,6 +82,7 @@
   "devDependencies": {
     "@eslint/js": "^9.32.0",
     "@lovable.dev/vite-tanstack-config": "^2.15.0",
+    "@playwright/test": "^1.63.0",
     "@types/matter-js": "^0.20.2",
     "@types/node": "^22.16.5",
     "@types/react": "^19.2.0",

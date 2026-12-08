@@ -6,6 +6,8 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+const DEV_PORT = 4360;
+
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
@@ -18,5 +20,12 @@ export default defineConfig({
     // Precompress hashed assets so browsers receive gzip/brotli even when the
     // edge proxy has no `encode` directive.
     compressPublicAssets: true,
+  },
+  vite: {
+    server: {
+      host: "127.0.0.1",
+      port: DEV_PORT,
+      strictPort: true,
+    },
   },
 });

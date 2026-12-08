@@ -1,0 +1,50 @@
+# Workstation sidecars for VocabLab. Not production.
+#   docker compose -f docker-compose.local.yml up -d
+# Then: cp .env.local.example .env.local && npm run dev
+# Optional full image: docker compose -f docker-compose.local.yml --profile full up --build
+name: vocablab-local
+
+services:
+  db:
+    image: postgres:17
+    container_name: vocablab-postgres-dev
+    restart: "no"
+    environment:
+      POSTGRES_USER: vocablab
+      POSTGRES_PASSWORD: vocablab_dev_change_me
+      POSTGRES_DB: vocablab
+    ports:
+      - "127.0.0.1:15437:5432"
+    volumes:
+      - vocablab_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vocablab -d vocablab"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    profiles: ["full"]
+    build: .
+    image: vocablab:local
+    container_name: vocablab-local
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env.local
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATABASE_URL: postgresql://vocablab:vocablab_dev_change_me@db:5432/vocablab
+      APP_URL: http://127.0.0.1:4360
+      UPLOAD_DIR: /app/uploads
+    ports:
+      - "127.0.0.1:4360:3000"
+    volumes:
+      - vocablab_uploads:/app/uploads
+
+volumes:
+  vocablab_pg_data:
+  vocablab_uploads:

@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Trash2 } from "lucide-react";
 import { BrandChipRow } from "@/components/BrandChipRow";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -19,6 +19,7 @@ import {
   loadWheelSettings,
   saveFuseConfig,
   saveModeSettings,
+  saveWheelSettings,
   type AskDirection,
   type BoardModesState,
   type FuseConfig,
@@ -37,10 +38,12 @@ import {
 } from "@/lib/vocab-data";
 import { facetOptionCounts } from "@/lib/vocab-filter";
 import {
+  TeacherAuthRequiredError,
   deleteLessonCloud,
   hydrateTeacherCloud,
   persistLessonCloud,
 } from "@/lib/teacher-cloud";
+import { endTeacherSession } from "@/lib/teacher-session";
 import {
   abbreviateLessonTitle,
   blankLessonDraft,
@@ -51,7 +54,7 @@ import {
   type WheelLesson,
 } from "@/lib/wheel-lessons";
 import { listWordsFn, upsertWordFn } from "@/lib/api/words";
-import { WHEEL_GAME_MODES, type WheelGameModeId } from "@/lib/wheel-modes";
+import { WHEEL_GAME_MODES, WHEEL_MODE_ACCENT, type WheelGameModeId } from "@/lib/wheel-modes";
 import { wheelPlayableWords } from "@/lib/wheel-prompt";
 import { applyWordPatches, loadWordPatches, saveWordPatch, type WordPatch } from "@/lib/word-patches";
 import { loadPersistedWordBank } from "@/lib/vocab-backup";
@@ -89,6 +92,7 @@ function WheelLessonsPage() {
     () => loadPersistedWordBank() ?? applyWordPatches(SEED_WORDS, {}),
   );
   const [pendingDelete, setPendingDelete] = useState<WheelLesson | null>(null);
+  const [spinSeconds, setSpinSeconds] = useState(DEFAULT_WHEEL_SETTINGS.spinSeconds);
   const [ready, setReady] = useState(false);
   const titleTouched = useRef(false);
   const defaultsRef = useRef(DEFAULT_WHEEL_SETTINGS);
@@ -96,6 +100,7 @@ function WheelLessonsPage() {
   useEffect(() => {
     let cancelled = false;
     defaultsRef.current = loadWheelSettings();
+    setSpinSeconds(defaultsRef.current.spinSeconds);
     const modes = loadModeSettings();
     const boardState = loadBoardModes();
     setLessons(listWheelLessons());
@@ -117,7 +122,8 @@ function WheelLessonsPage() {
       .then(([cloud, remoteWords]) => {
         if (cancelled) return;
         defaultsRef.current = cloud.wheel;
-        setLessons(cloud.lessons.length ? cloud.lessons : listWheelLessons());
+        setSpinSeconds(cloud.wheel.spinSeconds);
+        setLessons(listWheelLessons());
         setFuse(cloud.fuse);
         setModeSettings(cloud.modeSettings);
         setBoard(cloud.board);
@@ -264,6 +270,33 @@ function WheelLessonsPage() {
     );
   }
 
+  function patchRoundSettings(patch: Partial<WheelModeSettingsStore["round"]>) {
+    const round = { ...modeSettings.round, ...patch };
+    const next = { ...modeSettings, round };
+    setModeSettings(next);
+    saveModeSettings(next);
+    setDraft((d) =>
+      d.gameMode === "round"
+        ? {
+            ...d,
+            askDirection: round.askDirection,
+            scoreToWin: round.scoreToWin,
+            pointsCorrect: round.pointsCorrect,
+            pointsRevealed: round.pointsRevealed,
+            pointsSkip: round.pointsSkip,
+          }
+        : d,
+    );
+  }
+
+  function patchSpinSeconds(next: number) {
+    const clamped = Math.min(12, Math.max(2, Math.round(next)));
+    setSpinSeconds(clamped);
+    const wheel = { ...loadWheelSettings(), spinSeconds: clamped };
+    saveWheelSettings(wheel);
+    defaultsRef.current = wheel;
+  }
+
   function patchTimeSettings(patch: Partial<WheelModeSettingsStore["time"]>) {
     const time = { ...modeSettings.time, ...patch };
     const next = { ...modeSettings, time };
@@ -277,6 +310,25 @@ function WheelLessonsPage() {
             secondsPerTeam: time.secondsPerTeam,
             bufferSeconds: time.bufferSeconds,
             skipPenaltySeconds: time.skipPenaltySeconds,
+          }
+        : d,
+    );
+  }
+
+  function patchHangmanSettings(patch: Partial<WheelModeSettingsStore["hangman"]>) {
+    const hangman = { ...modeSettings.hangman, ...patch };
+    const next = { ...modeSettings, hangman };
+    setModeSettings(next);
+    saveModeSettings(next);
+    setDraft((d) =>
+      d.gameMode === "hangman"
+        ? {
+            ...d,
+            askDirection: hangman.askDirection,
+            scoreToWin: hangman.scoreToWin,
+            maxWrongGuesses: hangman.maxWrongGuesses,
+            basePoints: hangman.basePoints,
+            penaltyPerWrong: hangman.penaltyPerWrong,
           }
         : d,
     );
@@ -381,7 +433,7 @@ function WheelLessonsPage() {
       return;
     }
     try {
-      const saved = await persistLessonCloud({
+      const lesson = await persistLessonCloud({
         ...draft,
         title:
           tidyLessonTitle(draft.title) ||
@@ -392,12 +444,20 @@ function WheelLessonsPage() {
             difficulties: draft.difficulties,
           }),
       });
-      setDraft({ ...draft, id: saved.id, title: saved.title });
+      setDraft({ ...draft, id: lesson.id, title: lesson.title });
       titleTouched.current = true;
       refresh();
-      flash(`Saved “${saved.title}”`);
-    } catch {
-      flash("Could not save lesson — check you are signed in");
+      flash(`Saved “${lesson.title}” to your account`);
+    } catch (err) {
+      if (err instanceof TeacherAuthRequiredError) {
+        endTeacherSession();
+        flash("Session expired — log in again to save to your account");
+        await navigate({ to: "/login" });
+        return;
+      }
+      console.error(err);
+      refresh();
+      flash("Could not save lesson — nothing was saved, try again in a moment");
     }
   }
 
@@ -407,9 +467,17 @@ function WheelLessonsPage() {
       refresh();
       if (draft.id === id) newLesson();
       setPendingDelete(null);
-      flash("Lesson deleted");
-    } catch {
-      flash("Could not delete lesson");
+      flash("Lesson deleted from your account");
+    } catch (err) {
+      setPendingDelete(null);
+      if (err instanceof TeacherAuthRequiredError) {
+        endTeacherSession();
+        flash("Session expired — log in again to delete lessons");
+        await navigate({ to: "/login" });
+        return;
+      }
+      console.error(err);
+      flash("Could not delete lesson — it is still saved, try again in a moment");
     }
   }
 
@@ -508,34 +576,51 @@ function WheelLessonsPage() {
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
                 Your lessons
               </p>
-              <ul className="mt-2 flex flex-wrap gap-2">
-                {lessons.map((lesson) => {
-                  const on = draft.id === lesson.id;
+              <div className="mt-2 grid gap-3">
+                {WHEEL_GAME_MODES.map((mode) => {
+                  const group = lessons.filter((lesson) => lesson.gameMode === mode.id);
+                  if (!group.length) return null;
                   return (
-                    <li key={lesson.id} className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => loadLesson(lesson)}
-                        className={`rounded-full px-3.5 py-1.5 text-sm font-semibold transition ${
-                          on
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-muted text-foreground hover:bg-accent"
-                        }`}
-                      >
-                        {lesson.title}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${lesson.title}`}
-                        onClick={() => setPendingDelete(lesson)}
-                        className="rounded-full px-2 py-1 text-sm text-muted-foreground hover:text-destructive"
-                      >
-                        ×
-                      </button>
-                    </li>
+                    <section
+                      key={mode.id}
+                      className="vocablab-mode-group"
+                      style={modeStyle(mode.id)}
+                      aria-label={`${mode.label} lessons`}
+                    >
+                      <p className="vocablab-mode-group-title">
+                        <span className="vocablab-mode-dot" aria-hidden />
+                        {mode.label}
+                        <span className="vocablab-mode-count">{group.length}</span>
+                      </p>
+                      <ul className="mt-2 flex flex-wrap gap-2">
+                        {group.map((lesson) => {
+                          const on = draft.id === lesson.id;
+                          return (
+                            <li key={lesson.id} className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => loadLesson(lesson)}
+                                aria-pressed={on}
+                                className={`vocablab-mode-chip ${on ? "is-on" : ""}`}
+                              >
+                                {lesson.title}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${lesson.title}`}
+                                onClick={() => setPendingDelete(lesson)}
+                                className="rounded-full px-2 py-1 text-sm text-muted-foreground hover:text-destructive"
+                              >
+                                ×
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
                   );
                 })}
-              </ul>
+              </div>
             </div>
           ) : (
             <p className="mb-6 rounded-2xl bg-muted/70 px-4 py-3 text-sm text-muted-foreground">
@@ -634,6 +719,7 @@ function WheelLessonsPage() {
                 return (
                   <ModeToggleRow
                     key={mode.id}
+                    mode={mode.id}
                     title={mode.label}
                     hint={mode.blurb}
                     on={enabled}
@@ -650,13 +736,18 @@ function WheelLessonsPage() {
           </div>
 
           {draft.gameMode === "basic" && board.enabled.includes("basic") ? (
-            <div className="mt-8 rounded-2xl bg-muted/40 p-4 ring-1 ring-border">
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                Standard options
-              </p>
+            <div className="vocablab-mode-panel mt-8" style={modeStyle("basic")}>
+              <ModeOptionsTitle>Standard options</ModeOptionsTitle>
               <p className="mt-1 text-xs text-muted-foreground">
                 How this Standard lesson asks words. The match ends at the score to win.
               </p>
+
+              <RemoveFromWheelToggle
+                value={modeSettings.basic.removeFromWheelAfterTurn}
+                onChange={(removeFromWheelAfterTurn) =>
+                  patchBasicSettings({ removeFromWheelAfterTurn })
+                }
+              />
 
               <p className="mt-4 text-sm font-medium">Ask</p>
               <AskDirectionPicker
@@ -736,16 +827,58 @@ function WheelLessonsPage() {
             </div>
           ) : null}
 
-          {draft.gameMode === "time" && board.enabled.includes("time") ? (
-            <div className="mt-8 rounded-2xl bg-muted/40 p-4 ring-1 ring-border">
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                Time bank options
+          {draft.gameMode === "round" && board.enabled.includes("round") ? (
+            <div className="vocablab-mode-panel mt-8" style={modeStyle("round")}>
+              <ModeOptionsTitle>Class round options</ModeOptionsTitle>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Class round defaults to one turn per student; turn that off below if names should stay
+                on the wheel. When removal is on, the game finishes once everyone has been chosen.
               </p>
+
+              <RemoveFromWheelToggle
+                value={modeSettings.round.removeFromWheelAfterTurn}
+                onChange={(removeFromWheelAfterTurn) =>
+                  patchRoundSettings({ removeFromWheelAfterTurn })
+                }
+              />
+
+              <p className="mt-4 text-sm font-medium">Ask</p>
+              <AskDirectionPicker
+                value={draft.askDirection}
+                onChange={(id) => patchRoundSettings({ askDirection: id })}
+              />
+
+              <label className="mt-3 block text-sm font-medium">
+                Points for a correct answer
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={draft.pointsCorrect}
+                  onChange={(e) =>
+                    patchRoundSettings({ pointsCorrect: Number(e.target.value) })
+                  }
+                  className="mt-1.5 w-full rounded-xl bg-background px-4 py-2.5 ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+              </label>
+            </div>
+          ) : null}
+
+          {draft.gameMode === "time" && board.enabled.includes("time") ? (
+            <div className="vocablab-mode-panel mt-8" style={modeStyle("time")}>
+              <ModeOptionsTitle>Time bank options</ModeOptionsTitle>
               <p className="mt-1 text-xs text-muted-foreground">
                 Starting bank for each player or team. Round clock uses remaining bank — or the
                 buffer after an escape leaves less than the buffer. Missed or clock expiry
                 eliminates. Skip re-spins the same side; optional Skip penalty below.
               </p>
+
+              <RemoveFromWheelToggle
+                value={modeSettings.time.removeFromWheelAfterTurn}
+                onChange={(removeFromWheelAfterTurn) =>
+                  patchTimeSettings({ removeFromWheelAfterTurn })
+                }
+              />
 
               <p className="mt-4 text-sm font-medium">Ask</p>
               <AskDirectionPicker
@@ -831,6 +964,73 @@ function WheelLessonsPage() {
               </div>
             </div>
           ) : null}
+
+          {draft.gameMode === "hangman" && board.enabled.includes("hangman") ? (
+            <div className="vocablab-mode-panel mt-8" style={modeStyle("hangman")}>
+              <ModeOptionsTitle>Hangman options</ModeOptionsTitle>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Team hangman on the wheel. Wrong guesses still pass the turn; removal only affects
+                who can be spun again.
+              </p>
+              <RemoveFromWheelToggle
+                value={modeSettings.hangman.removeFromWheelAfterTurn}
+                onChange={(removeFromWheelAfterTurn) =>
+                  patchHangmanSettings({ removeFromWheelAfterTurn })
+                }
+              />
+            </div>
+          ) : null}
+
+          <div className="mt-10 border-t border-border pt-8">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+              All modes
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Shared wheel behaviour — not tied to Standard, Class round, Time bank, or Hangman.
+            </p>
+            <div className="mt-4 rounded-2xl bg-muted/40 p-4 ring-1 ring-border">
+              <p className="text-sm font-semibold text-foreground">Wheel spin</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                How long the wheel spins before it lands. Same for every mode. The wheel still turns
+                several full rotations and picks fairly.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-4">
+                <input
+                  type="range"
+                  min={2}
+                  max={12}
+                  step={1}
+                  value={spinSeconds}
+                  onChange={(e) => patchSpinSeconds(Number(e.target.value))}
+                  className="min-w-[12rem] flex-1 accent-primary"
+                  aria-label="Wheel spin duration in seconds"
+                />
+                <span className="min-w-[5.5rem] rounded-full bg-background px-4 py-2 text-center font-kids text-lg font-semibold tabular-nums ring-1 ring-border">
+                  {spinSeconds}s
+                </span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {[
+                  { label: "Quick", sec: 2 },
+                  { label: "Normal", sec: 4 },
+                  { label: "Slow", sec: 8 },
+                ].map(({ label, sec }) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => patchSpinSeconds(sec)}
+                    className={`rounded-full px-3 py-1.5 font-kids text-sm font-semibold transition-colors ${
+                      spinSeconds === sec
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-background text-muted-foreground ring-1 ring-border hover:bg-muted/60"
+                    }`}
+                  >
+                    {label} ({sec}s)
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <button
@@ -957,7 +1157,21 @@ function WheelLessonsPage() {
   );
 }
 
+function modeStyle(id: WheelGameModeId): CSSProperties {
+  return { "--mode": WHEEL_MODE_ACCENT[id] } as CSSProperties;
+}
+
+function ModeOptionsTitle({ children }: { children: string }) {
+  return (
+    <p className="vocablab-mode-panel-title">
+      <span className="vocablab-mode-dot" aria-hidden />
+      {children}
+    </p>
+  );
+}
+
 function ModeToggleRow({
+  mode,
   title,
   hint,
   on,
@@ -965,6 +1179,7 @@ function ModeToggleRow({
   onToggle,
   onSelect,
 }: {
+  mode: WheelGameModeId;
   title: string;
   hint: string;
   on: boolean;
@@ -972,18 +1187,17 @@ function ModeToggleRow({
   onToggle: (active: boolean) => void;
   onSelect: () => void;
 }) {
+  const editing = on && selected;
   return (
     <div
-      className={`flex h-full min-h-[9.5rem] flex-col rounded-2xl px-4 py-4 ring-1 transition ${
-        on
-          ? selected
-            ? "bg-primary/8 ring-primary/35"
-            : "bg-primary/5 ring-primary/20"
-          : "bg-muted/50 ring-border"
-      }`}
+      style={modeStyle(mode)}
+      className={`vocablab-mode-card flex h-full min-h-[9.5rem] flex-col rounded-2xl px-4 py-4 transition ${
+        on ? "is-on" : ""
+      } ${editing ? "is-selected" : ""}`}
     >
       <div className="flex items-start justify-between gap-3">
-        <button type="button" onClick={onSelect} className="min-w-0 flex-1 text-left">
+        <button type="button" onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+          <span className="vocablab-mode-dot" aria-hidden />
           <p className="font-kids text-base font-semibold tracking-tight">{title}</p>
         </button>
         <button
@@ -1005,14 +1219,16 @@ function ModeToggleRow({
       </div>
       <button type="button" onClick={onSelect} className="mt-2 min-w-0 flex-1 text-left">
         <p className="text-xs leading-snug text-muted-foreground">{hint}</p>
-        {on && selected ? (
-          <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
-            Editing options
-          </p>
+        {editing ? (
+          <span className="vocablab-mode-badge mt-3">Editing options ↓</span>
+        ) : on ? (
+          <span className="mt-3 inline-block text-xs font-semibold text-foreground/70 underline underline-offset-2">
+            Tap to edit options
+          </span>
         ) : (
-          <p className="mt-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-transparent">
-            Editing options
-          </p>
+          <span className="mt-3 inline-block text-xs font-semibold text-muted-foreground">
+            Off — switch on to use
+          </span>
         )}
       </button>
     </div>
@@ -1020,6 +1236,42 @@ function ModeToggleRow({
 }
 
 const ASK_LANG_LABEL = { fr: "French", en: "English" } as const;
+
+function RemoveFromWheelToggle({
+  value,
+  onChange,
+}: {
+  value: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div className="mt-4 rounded-2xl bg-background/80 p-3 ring-1 ring-border">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-medium">Remove from wheel after turn</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={value}
+          onClick={() => onChange(!value)}
+          className={`relative h-8 w-14 shrink-0 rounded-full transition ${
+            value ? "bg-primary" : "bg-muted ring-1 ring-border"
+          }`}
+        >
+          <span
+            className={`absolute top-1 size-6 rounded-full bg-white shadow transition ${
+              value ? "left-7" : "left-1"
+            }`}
+          />
+        </button>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        {value
+          ? "On — each student is chosen at most once; the match can end when everyone has had a turn."
+          : "Off — names stay on the wheel and can be picked again."}
+      </p>
+    </div>
+  );
+}
 
 function AskDirectionPicker({
   value,

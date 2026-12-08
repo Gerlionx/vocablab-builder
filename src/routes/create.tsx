@@ -24,14 +24,7 @@ export const Route = createFileRoute("/create")({
       { title: "Create an activity — Vocablab" },
       {
         name: "description",
-        content:
-          "Choose a classroom activity to project. Wheel of Names picks a student at random.",
-      },
-      { property: "og:title", content: "Create an activity — Vocablab" },
-      {
-        property: "og:description",
-        content:
-          "Choose a classroom activity to project. Wheel of Names picks a student at random.",
+        content: "Choose a classroom activity to project — Wheel of Names modes including Hangman.",
       },
     ],
   }),
@@ -39,8 +32,11 @@ export const Route = createFileRoute("/create")({
 });
 
 const MODE_TEASERS: Record<WheelGameModeId, string> = {
-  basic: "Names spin. Someone lands. The room leans in.",
-  time: "Start with a time bank. Escape on Got it — miss or timeout and you’re out.",
+  basic: "Spin, ask, score. First to the target wins.",
+  round: "Each name leaves the wheel once chosen. Finish when everyone has had a turn.",
+  time: "Start with a time bank. Escape on Got it — miss or timeout and you're out.",
+  hangman:
+    "Teams take turns. Spin for a player, guess the word — each team gets a different word.",
 };
 
 function CreatePage() {
@@ -67,46 +63,43 @@ function CreatePage() {
         </Link>
         <h1 className="font-kids text-4xl font-semibold tracking-tight text-foreground">Activity</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Choose a mode for the board. Activate modes under Create first.
+          Pick a mode for the board. Prep lessons under Create first.
         </p>
 
-        <div className="vocablab-activity-board mt-10">
-          {enabledModes.map((mode) => {
-            const playable = mode.playable;
-            return (
+        <section className="mt-10">
+          <h2 className="font-kids text-lg font-semibold text-foreground">Wheel of Names</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Standard, Class round, Time bank, and Hangman. Green chips are on this board.
+          </p>
+          <div className="vocablab-activity-board mt-4">
+            {enabledModes.map((mode) => (
               <ActivityPosterCard
                 key={mode.id}
-                {...(playable
-                  ? { to: "/wheel" as const, search: { mode: mode.id } }
-                  : {})}
-                disabled={!playable}
+                to="/wheel"
+                search={{ mode: mode.id }}
                 title={mode.label}
                 modeId={mode.id}
-                artSrc={wheelModePosterSrc(mode.id)}
-                teaser={
-                  playable
-                    ? MODE_TEASERS[mode.id]
-                    : "Coming soon — activate it now so it is ready when play ships."
+                artSrc={
+                  mode.id === "hangman" ? "/hangman-poster.svg" : wheelModePosterSrc(mode.id)
                 }
+                teaser={MODE_TEASERS[mode.id]}
                 onOpen={() => {
                   try {
                     sessionStorage.setItem("vocablab.wheel.playMode", mode.id);
                   } catch {
                     /* ignore */
                   }
-                  const next = activateBoardMode(mode.id);
-                  setBoard(next);
+                  setBoard(activateBoardMode(mode.id));
                 }}
               />
-            );
-          })}
-        </div>
-
-        {ready && enabledModes.length === 0 ? (
-          <p className="mt-8 text-sm text-muted-foreground">
-            No modes are on yet. Open Create → Wheel of Names and activate a game mode.
-          </p>
-        ) : null}
+            ))}
+          </div>
+          {ready && enabledModes.length === 0 ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              No modes on yet. Open Create → Wheel of Names and activate a mode.
+            </p>
+          ) : null}
+        </section>
       </main>
     </AppChrome>
   );

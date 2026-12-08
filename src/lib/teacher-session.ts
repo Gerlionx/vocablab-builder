@@ -1,6 +1,14 @@
 import { DEMO_NAMES, USE_DEMO_NAMES } from "@/lib/vocab-data";
-import { splitTeams } from "@/lib/team-colors";
+import {
+  asTeamCount,
+  MAX_TEAMS,
+  padTeamRoster,
+  splitTeams,
+  type TeamCount,
+} from "@/lib/team-colors";
+import { parseTeamHangmanProgress, type TeamHangmanProgress } from "@/lib/hangman-team-match";
 import { isWheelGameModeId, type WheelGameModeId } from "@/lib/wheel-modes";
+import { setLessonCacheOwner } from "@/lib/lesson-cache-scope";
 
 /** Pupil names live only in the teacher login session (sessionStorage). Cleared on log out / idle. */
 export const TEACHER_IDLE_MS = 15 * 60 * 1000;
@@ -10,6 +18,7 @@ const NAMES_KEY = "vocablab.teacher.names";
 const ROSTER_KEY = "vocablab.teacher.roster";
 const ACTIVITY_KEY = "vocablab.teacher.activity";
 const WHEEL_MATCH_KEY = "vocablab.teacher.wheelMatch";
+const HANGMAN_MATCH_KEY = "vocablab.teacher.hangmanMatch";
 
 const PUBLIC_PATHS = new Set(["/", "/login", "/set-password"]);
 
@@ -17,12 +26,10 @@ const PUBLIC_PATHS = new Set(["/", "/login", "/set-password"]);
 let memoryActivityMs = 0;
 
 function blankRoster(): string[][] {
-  return [[], [], []];
+  return padTeamRoster([]);
 }
 
-function padRoster(parts: string[][]): string[][] {
-  return [parts[0] ?? [], parts[1] ?? [], parts[2] ?? []];
-}
+const padRoster = padTeamRoster;
 
 export function isPublicPath(pathname: string) {
   return PUBLIC_PATHS.has(pathname);
@@ -73,6 +80,8 @@ export function beginTeacherSession() {
 /**
  * End the teacher login and wipe every pupil-identifying field for this browser tab.
  * Durable game settings (filters, scoring) stay in localStorage — they are not pupil data.
+ * The lesson-cache owner is shared by every tab, so an idle tab must not clear it;
+ * only an explicit log out does (`logOutTeacherSession`).
  */
 export function endTeacherSession() {
   if (typeof window === "undefined") return;
@@ -82,6 +91,13 @@ export function endTeacherSession() {
   sessionStorage.removeItem(ROSTER_KEY);
   sessionStorage.removeItem(ACTIVITY_KEY);
   sessionStorage.removeItem(WHEEL_MATCH_KEY);
+  sessionStorage.removeItem(HANGMAN_MATCH_KEY);
+}
+
+/** Teacher pressed Log out: end the tab session and forget whose lesson cache this is. */
+export function logOutTeacherSession() {
+  endTeacherSession();
+  setLessonCacheOwner(null);
 }
 
 export function readSessionNames(): string {
@@ -136,7 +152,7 @@ export type WheelMatchSession = {
   gameMode?: WheelGameModeId;
   matchTeamsOn: boolean;
   teamsOn: boolean;
-  teamCount: 2 | 3;
+  teamCount: TeamCount;
   turn: number;
   scores: number[];
   playerScores: Record<string, number>;
@@ -155,6 +171,10 @@ export type WheelMatchSession = {
   playerInBuffer: Record<string, boolean>;
   /** Contestant ids in elimination order (team index as string, or player name). */
   eliminationOrder: string[];
+  /** Names already chosen this wheel round (Play, not Skip). */
+  wheelSpunNames?: Record<string, boolean>;
+  /** Hangman mode — per-team boards and turn state. */
+  teamHangmanProgress?: TeamHangmanProgress | null;
   usedWordIds: string[];
   colorIds: string[];
   winner: number | "draw" | null;
@@ -220,11 +240,11 @@ export function readWheelMatch(): WheelMatchSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<WheelMatchSession>;
     if (parsed.v !== 1 || typeof parsed.started !== "boolean") return null;
-    const teamCount = parsed.teamCount === 3 ? 3 : 2;
+    const teamCount = asTeamCount(parsed.teamCount);
     const winner =
       parsed.winner === "draw"
         ? "draw"
-        : typeof parsed.winner === "number" && parsed.winner >= 0 && parsed.winner < 3
+        : typeof parsed.winner === "number" && parsed.winner >= 0 && parsed.winner < MAX_TEAMS
           ? parsed.winner
           : null;
     return {
@@ -234,27 +254,29 @@ export function readWheelMatch(): WheelMatchSession | null {
       matchTeamsOn: Boolean(parsed.matchTeamsOn),
       teamsOn: Boolean(parsed.teamsOn),
       teamCount,
-      turn: Math.min(2, Math.max(0, Math.round(Number(parsed.turn) || 0))),
-      scores: asNumList(parsed.scores, 3, 0),
+      turn: Math.min(MAX_TEAMS - 1, Math.max(0, Math.round(Number(parsed.turn) || 0))),
+      scores: asNumList(parsed.scores, MAX_TEAMS, 0),
       playerScores: asScoreMap(parsed.playerScores),
       playerScoredAt: asScoreMap(parsed.playerScoredAt),
-      teamScoredAt: asNumList(parsed.teamScoredAt, 3, 0),
-      teamSpins: asNumList(parsed.teamSpins, 3, 0),
+      teamScoredAt: asNumList(parsed.teamScoredAt, MAX_TEAMS, 0),
+      teamSpins: asNumList(parsed.teamSpins, MAX_TEAMS, 0),
       playerSpins: asScoreMap(parsed.playerSpins, true),
-      banks: asNumList(parsed.banks, 3, 90),
-      teamEliminated: asBoolList(parsed.teamEliminated, 3, false),
-      teamInBuffer: asBoolList(parsed.teamInBuffer, 3, false),
+      banks: asNumList(parsed.banks, MAX_TEAMS, 90),
+      teamEliminated: asBoolList(parsed.teamEliminated, MAX_TEAMS, false),
+      teamInBuffer: asBoolList(parsed.teamInBuffer, MAX_TEAMS, false),
       playerBanks: asScoreMap(parsed.playerBanks, true),
       playerEliminated: asBoolMap(parsed.playerEliminated),
       playerInBuffer: asBoolMap(parsed.playerInBuffer),
       eliminationOrder: Array.isArray(parsed.eliminationOrder)
         ? parsed.eliminationOrder.map(String).filter(Boolean)
         : [],
+      wheelSpunNames: asBoolMap(parsed.wheelSpunNames),
+      teamHangmanProgress: parseTeamHangmanProgress(parsed.teamHangmanProgress),
       usedWordIds: Array.isArray(parsed.usedWordIds)
         ? parsed.usedWordIds.map(String).filter(Boolean)
         : [],
       colorIds: Array.isArray(parsed.colorIds)
-        ? parsed.colorIds.map(String).filter(Boolean).slice(0, 3)
+        ? parsed.colorIds.map(String).filter(Boolean).slice(0, MAX_TEAMS)
         : [],
       winner,
       soloPodium: asPodium(parsed.soloPodium),
@@ -273,4 +295,83 @@ export function writeWheelMatch(match: WheelMatchSession) {
 export function clearWheelMatch() {
   if (typeof window === "undefined") return;
   sessionStorage.removeItem(WHEEL_MATCH_KEY);
+}
+
+/** Live hangman match — scores, turn, picker pool. Same lifetime as wheel match. */
+export type HangmanMatchSession = {
+  v: 1;
+  started: boolean;
+  teamCount: 2 | 3;
+  turn: number;
+  scores: number[];
+  playerScores: Record<string, number>;
+  playerScoredAt: Record<string, number>;
+  teamScoredAt: number[];
+  playedNames: Record<string, boolean>;
+  usedWordIds: string[];
+  /** Word id currently assigned per team this pass — each team gets a different word. */
+  wordsByTeam?: Record<string, string | undefined>;
+  firstToReachTarget?: number | null;
+  colorIds: string[];
+  winner: number | "draw" | null;
+  scene?: string;
+  pickedName?: string | null;
+};
+
+export function readHangmanMatch(): HangmanMatchSession | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem(HANGMAN_MATCH_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<HangmanMatchSession>;
+    if (parsed.v !== 1 || typeof parsed.started !== "boolean") return null;
+    const teamCount = parsed.teamCount === 3 ? 3 : 2;
+    const winner =
+      parsed.winner === "draw"
+        ? "draw"
+        : typeof parsed.winner === "number" && parsed.winner >= 0 && parsed.winner < 3
+          ? parsed.winner
+          : null;
+    return {
+      v: 1,
+      started: parsed.started,
+      teamCount,
+      turn: Math.min(2, Math.max(0, Math.round(Number(parsed.turn) || 0))),
+      scores: asNumList(parsed.scores, 3, 0),
+      playerScores: asScoreMap(parsed.playerScores),
+      playerScoredAt: asScoreMap(parsed.playerScoredAt),
+      teamScoredAt: asNumList(parsed.teamScoredAt, 3, 0),
+      playedNames: asBoolMap(parsed.playedNames),
+      usedWordIds: Array.isArray(parsed.usedWordIds)
+        ? parsed.usedWordIds.map(String).filter(Boolean)
+        : [],
+      wordsByTeam:
+        parsed.wordsByTeam && typeof parsed.wordsByTeam === "object"
+          ? (parsed.wordsByTeam as Record<string, string | undefined>)
+          : {},
+      firstToReachTarget:
+        typeof parsed.firstToReachTarget === "number" ? parsed.firstToReachTarget : null,
+      colorIds: Array.isArray(parsed.colorIds)
+        ? parsed.colorIds.map(String).filter(Boolean).slice(0, 3)
+        : [],
+      winner,
+      ...(typeof parsed.scene === "string" ? { scene: parsed.scene } : {}),
+      ...(parsed.pickedName === null || typeof parsed.pickedName === "string"
+        ? { pickedName: parsed.pickedName ?? null }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeHangmanMatch(match: HangmanMatchSession) {
+  if (typeof window === "undefined") return;
+  sessionStorage.setItem(HANGMAN_MATCH_KEY, JSON.stringify(match));
+  touchTeacherActivity();
+}
+
+export function clearHangmanMatch() {
+  if (typeof window === "undefined") return;
+  sessionStorage.removeItem(HANGMAN_MATCH_KEY);
 }

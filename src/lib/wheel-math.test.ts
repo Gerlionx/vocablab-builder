@@ -7,13 +7,30 @@ import {
   pointerLocal,
   spinDelta,
   spinPlan,
+  spinPlanForDuration,
+  spinRestAngle,
   spinSample,
   winnerIndex,
+  wheelSlicePath,
 } from "./wheel-math.ts";
 
 function angleForLocal(local: number) {
   return (90 - local + 360) % 360;
 }
+
+describe("wheelSlicePath", () => {
+  it("draws a full disc for a single 360° slice", () => {
+    const d = wheelSlicePath(0, 360);
+    assert.match(d, /a198 198 0 1 1/);
+    assert.equal(d.match(/a198 198/g)?.length, 2);
+  });
+
+  it("draws a wedge for partial slices", () => {
+    const d = wheelSlicePath(0, 90);
+    assert.match(d, /^M200 200 L/);
+    assert.match(d, /A198 198 0 0 1/);
+  });
+});
 
 describe("pegOffsetLocal", () => {
   it("returns negative values just before a peg", () => {
@@ -93,12 +110,24 @@ describe("spinPlan basics", () => {
   it("returns several full turns plus a positive duration", () => {
     for (let i = 0; i < 20; i++) {
       const plan = spinPlan(10, i % 8, 8);
-      assert.ok(plan.extra >= 5 * 360);
-      assert.ok(plan.duration >= 4300);
-      assert.ok(plan.duration <= 9200);
+      assert.ok(plan.extra >= 3 * 360);
+      assert.ok(plan.duration >= 2000);
+      assert.ok(plan.duration <= 12000);
       assert.equal(typeof plan.crawl, "boolean");
       assert.ok(plan.overshoot >= 0);
-      assert.ok(spinDelta(10, i % 8, 8) >= 5 * 360);
+      assert.ok(spinDelta(10, i % 8, 8) >= 3 * 360);
+    }
+  });
+
+  it("spinPlanForDuration honours seconds and lands on the target slice", () => {
+    for (let trial = 0; trial < 30; trial++) {
+      const count = 3 + (trial % 6);
+      const target = trial % count;
+      const plan = spinPlanForDuration(12, target, count, 4);
+      assert.equal(plan.duration, 4000);
+      assert.ok(plan.extra >= 3 * 360);
+      const rest = spinRestAngle(12, plan);
+      assert.equal(winnerIndex(rest, count), target);
     }
   });
 

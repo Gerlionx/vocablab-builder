@@ -1,4 +1,7 @@
 import postgres from "postgres";
+import { loadLocalEnv } from "@/backend/load-env";
+
+loadLocalEnv();
 
 const url = process.env.DATABASE_URL ?? process.env.DATABASE_URL_HOST;
 

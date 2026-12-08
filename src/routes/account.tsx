@@ -1,13 +1,23 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { AppChrome } from "@/components/AppChrome";
-import { endTeacherSession } from "@/lib/teacher-session";
+import { logOutTeacherSession } from "@/lib/teacher-session";
 import {
   changeEmailFn,
   changePasswordFn,
+  changeUsernameFn,
   getSessionFn,
   logoutFn,
 } from "@/lib/api/auth";
+import { isValidUsername, normalizeUsername, USERNAME_HINT } from "@/lib/teacher-login";
+
+type Profile = { email: string | null; username: string | null; displayName: string };
+type PendingChange = { kind: "email" | "username"; value: string };
+
+const inputClass =
+  "w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring";
+const saveButtonClass =
+  "rounded-xl bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60";
 
 export const Route = createFileRoute("/account")({
   head: () => ({
@@ -15,12 +25,12 @@ export const Route = createFileRoute("/account")({
       { title: "Profile — Vocablab" },
       {
         name: "description",
-        content: "Manage your Vocablab teacher profile, email, and password.",
+        content: "Manage your Vocablab teacher profile, username, email, and password.",
       },
       { property: "og:title", content: "Profile — Vocablab" },
       {
         property: "og:description",
-        content: "Manage your Vocablab teacher profile, email, and password.",
+        content: "Manage your Vocablab teacher profile, username, email, and password.",
       },
     ],
   }),
@@ -28,15 +38,19 @@ export const Route = createFileRoute("/account")({
 });
 
 function ProfilePage() {
-  const [profile, setProfile] = useState<{ email: string; displayName: string } | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+
+  const [newUsername, setNewUsername] = useState("");
+  const [usernameMsg, setUsernameMsg] = useState<string | null>(null);
+  const [usernameError, setUsernameError] = useState<string | null>(null);
 
   const [newEmail, setNewEmail] = useState("");
   const [emailMsg, setEmailMsg] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
-  const [emailBusy, setEmailBusy] = useState(false);
-  const [emailConfirmOpen, setEmailConfirmOpen] = useState(false);
-  const [pendingEmail, setPendingEmail] = useState("");
-  const [emailPassword, setEmailPassword] = useState("");
+
+  const [pending, setPending] = useState<PendingChange | null>(null);
+  const [dialogPassword, setDialogPassword] = useState("");
+  const [dialogBusy, setDialogBusy] = useState(false);
   const [popupError, setPopupError] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -52,59 +66,79 @@ function ProfilePage() {
   useEffect(() => {
     void getSessionFn().then((t) => {
       if (t) {
-        setProfile({ email: t.email, displayName: t.displayName });
-        setNewEmail(t.email);
+        setProfile({ email: t.email, username: t.username, displayName: t.displayName });
+        setNewEmail(t.email ?? "");
+        setNewUsername(t.username ?? "");
       }
     });
   }, []);
 
   useEffect(() => {
-    if (!emailConfirmOpen) return;
+    if (!pending) return;
     const t = window.setTimeout(() => passwordInputRef.current?.focus(), 50);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !emailBusy) closeEmailConfirm();
+      if (e.key === "Escape" && !dialogBusy) closeDialog();
     };
     document.addEventListener("keydown", onKey);
     return () => {
       window.clearTimeout(t);
       document.removeEventListener("keydown", onKey);
     };
-  }, [emailConfirmOpen, emailBusy]);
+  }, [pending, dialogBusy]);
 
-  function closeEmailConfirm() {
-    setEmailConfirmOpen(false);
-    setEmailPassword("");
+  function openDialog(change: PendingChange) {
+    setPending(change);
+    setDialogPassword("");
     setPopupError(null);
-    setPendingEmail("");
   }
 
-  async function submitEmailChange() {
-    if (!emailPassword.trim()) {
+  function closeDialog() {
+    setPending(null);
+    setDialogPassword("");
+    setPopupError(null);
+  }
+
+  async function submitPendingChange() {
+    if (!pending) return;
+    if (!dialogPassword.trim()) {
       setPopupError("Enter your current password.");
       return;
     }
-    setEmailBusy(true);
+    setDialogBusy(true);
     setPopupError(null);
+    const label = pending.kind === "email" ? "email" : "username";
     try {
-      const result = await changeEmailFn({
-        data: { newEmail: pendingEmail, currentPassword: emailPassword },
-      });
-      setProfile((p) =>
-        p ? { ...p, email: result.email } : { email: result.email, displayName: "Teacher" },
-      );
-      setNewEmail(result.email);
-      setEmailMsg("Email updated.");
-      setEmailError(null);
-      closeEmailConfirm();
+      if (pending.kind === "email") {
+        const result = await changeEmailFn({
+          data: { newEmail: pending.value, currentPassword: dialogPassword },
+        });
+        setProfile((p) => (p ? { ...p, email: result.email } : p));
+        setNewEmail(result.email);
+        setEmailMsg("Email updated.");
+        setEmailError(null);
+      } else {
+        const result = await changeUsernameFn({
+          data: { newUsername: pending.value, currentPassword: dialogPassword },
+        });
+        setProfile((p) => (p ? { ...p, username: result.username } : p));
+        setNewUsername(result.username);
+        setUsernameMsg("Username updated.");
+        setUsernameError(null);
+      }
+      closeDialog();
     } catch (err) {
       const status = err instanceof Response ? err.status : 0;
-      if (status === 409) setPopupError("That email is already in use.");
-      else if (status === 400) setPopupError("Wrong password, or that email is invalid.");
-      else setPopupError("Could not update email. Check your password and try again.");
+      if (status === 409) setPopupError(`That ${label} is already in use.`);
+      else if (status === 400) setPopupError(`Wrong password, or that ${label} is invalid.`);
+      else setPopupError(`Could not update ${label}. Check your password and try again.`);
     } finally {
-      setEmailBusy(false);
+      setDialogBusy(false);
     }
   }
+
+  const subtitle = [profile?.displayName ?? "Teacher", profile?.username, profile?.email]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <AppChrome>
@@ -116,15 +150,64 @@ function ProfilePage() {
           &larr; Back to home
         </Link>
         <h1 className="text-4xl font-medium tracking-tight">Profile</h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          {profile?.displayName ?? "Teacher"}
-          {profile?.email ? ` · ${profile.email}` : ""}
-        </p>
+        <p className="mt-2 text-sm text-muted-foreground">{subtitle}</p>
 
         <section className="mt-12">
-          <h2 className="text-lg font-semibold tracking-tight">Change email</h2>
+          <h2 className="text-lg font-semibold tracking-tight">Username</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Update the address you use to sign in. You will confirm with your password when you save.
+            You can sign in with your username or your email. {USERNAME_HINT}
+          </p>
+          <form
+            className="mt-5 space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setUsernameMsg(null);
+              setUsernameError(null);
+              const next = normalizeUsername(newUsername);
+              if (!isValidUsername(next)) {
+                setUsernameError(USERNAME_HINT);
+                return;
+              }
+              if (next === profile?.username?.toLowerCase()) {
+                setUsernameError("That is already your username.");
+                return;
+              }
+              openDialog({ kind: "username", value: next });
+            }}
+          >
+            <div>
+              <label htmlFor="new-username" className="mb-1.5 ml-1 block text-sm font-medium">
+                Username
+              </label>
+              <input
+                id="new-username"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+                placeholder="e.g. mfl"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <button type="submit" disabled={dialogBusy} className={saveButtonClass}>
+              Save username
+            </button>
+            {usernameError ? <p className="text-sm text-destructive">{usernameError}</p> : null}
+            {usernameMsg ? <p className="text-sm text-success">{usernameMsg}</p> : null}
+          </form>
+        </section>
+
+        <section className="mt-12">
+          <h2 className="text-lg font-semibold tracking-tight">Email</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {profile && !profile.email
+              ? "No email yet. Add one to sign in with it as well as your username."
+              : "The address you can sign in with."}{" "}
+            You will confirm with your password when you save.
           </p>
           <form
             className="mt-5 space-y-3"
@@ -137,14 +220,11 @@ function ProfilePage() {
                 setEmailError("Enter a valid email address.");
                 return;
               }
-              if (profile && trimmed === profile.email.trim().toLowerCase()) {
+              if (trimmed === profile?.email?.trim().toLowerCase()) {
                 setEmailError("That is already your email.");
                 return;
               }
-              setPendingEmail(trimmed);
-              setEmailPassword("");
-              setPopupError(null);
-              setEmailConfirmOpen(true);
+              openDialog({ kind: "email", value: trimmed });
             }}
           >
             <div>
@@ -156,16 +236,13 @@ function ProfilePage() {
                 type="email"
                 autoComplete="email"
                 required
+                placeholder="name@school.org"
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
-                className="w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring"
+                className={inputClass}
               />
             </div>
-            <button
-              type="submit"
-              disabled={emailBusy}
-              className="rounded-xl bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
-            >
+            <button type="submit" disabled={dialogBusy} className={saveButtonClass}>
               Save email
             </button>
             {emailError ? <p className="text-sm text-destructive">{emailError}</p> : null}
@@ -221,7 +298,7 @@ function ProfilePage() {
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring"
+                className={inputClass}
               />
             </div>
             <div>
@@ -236,7 +313,7 @@ function ProfilePage() {
                 minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring"
+                className={inputClass}
               />
             </div>
             <div>
@@ -251,14 +328,10 @@ function ProfilePage() {
                 minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring"
+                className={inputClass}
               />
             </div>
-            <button
-              type="submit"
-              disabled={pwBusy}
-              className="rounded-xl bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
-            >
+            <button type="submit" disabled={pwBusy} className={saveButtonClass}>
               {pwBusy ? "Saving…" : "Save password"}
             </button>
             {pwError ? <p className="text-sm text-destructive">{pwError}</p> : null}
@@ -271,7 +344,7 @@ function ProfilePage() {
             to="/"
             onClick={() => {
               void logoutFn();
-              endTeacherSession();
+              logOutTeacherSession();
             }}
             className="text-sm font-medium text-destructive transition-opacity hover:opacity-80"
           >
@@ -280,41 +353,42 @@ function ProfilePage() {
         </div>
       </main>
 
-      {emailConfirmOpen ? (
+      {pending ? (
         <div
           className="fixed inset-0 z-[80] flex items-end justify-center bg-foreground/35 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
           role="presentation"
           onPointerDown={(e) => {
-            if (e.target === e.currentTarget && !emailBusy) closeEmailConfirm();
+            if (e.target === e.currentTarget && !dialogBusy) closeDialog();
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget && !emailBusy) closeEmailConfirm();
+            if (e.target === e.currentTarget && !dialogBusy) closeDialog();
           }}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="email-confirm-title"
-            aria-describedby="email-confirm-desc"
+            aria-labelledby="change-confirm-title"
+            aria-describedby="change-confirm-desc"
             className="w-full max-w-md rounded-t-3xl bg-card p-5 shadow-2xl ring-1 ring-border sm:rounded-3xl sm:p-6"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
             <h2
-              id="email-confirm-title"
+              id="change-confirm-title"
               className="font-kids text-xl font-semibold tracking-tight text-foreground"
             >
-              Confirm email change
+              {pending.kind === "email" ? "Confirm email change" : "Confirm username change"}
             </h2>
-            <p id="email-confirm-desc" className="mt-2 text-sm leading-relaxed text-muted-foreground">
-              Enter your current password to change your sign-in email to{" "}
-              <span className="font-medium text-foreground">{pendingEmail}</span>.
+            <p id="change-confirm-desc" className="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Enter your current password to change your sign-in{" "}
+              {pending.kind === "email" ? "email" : "username"} to{" "}
+              <span className="font-medium text-foreground">{pending.value}</span>.
             </p>
             <form
               className="mt-5 space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                void submitEmailChange();
+                void submitPendingChange();
               }}
             >
               <div>
@@ -327,28 +401,28 @@ function ProfilePage() {
                   type="password"
                   autoComplete="current-password"
                   required
-                  disabled={emailBusy}
-                  value={emailPassword}
-                  onChange={(e) => setEmailPassword(e.target.value)}
-                  className="w-full rounded-xl bg-surface px-4 py-2.5 text-sm ring-1 ring-input focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                  disabled={dialogBusy}
+                  value={dialogPassword}
+                  onChange={(e) => setDialogPassword(e.target.value)}
+                  className={`${inputClass} disabled:opacity-60`}
                 />
               </div>
               {popupError ? <p className="text-sm text-destructive">{popupError}</p> : null}
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <button
                   type="button"
-                  disabled={emailBusy}
-                  onClick={closeEmailConfirm}
+                  disabled={dialogBusy}
+                  onClick={closeDialog}
                   className="min-h-11 rounded-full px-5 py-2.5 text-sm font-semibold text-muted-foreground ring-1 ring-border transition hover:bg-muted hover:text-foreground disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={emailBusy}
+                  disabled={dialogBusy}
                   className="min-h-11 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:opacity-90 disabled:opacity-60"
                 >
-                  {emailBusy ? "Saving…" : "Confirm"}
+                  {dialogBusy ? "Saving…" : "Confirm"}
                 </button>
               </div>
             </form>

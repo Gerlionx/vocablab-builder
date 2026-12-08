@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="Hangman">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e8f4fc"/>
+      <stop offset="100%" stop-color="#c5dff5"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="1000" fill="url(#bg)"/>
+  <ellipse cx="400" cy="880" rx="280" ry="40" fill="#000" opacity="0.08"/>
+  <circle cx="400" cy="320" r="110" fill="#fde8c8" stroke="#2d3a4a" stroke-width="8"/>
+  <ellipse cx="400" cy="230" rx="95" ry="35" fill="#c0392b"/>
+  <circle cx="470" cy="225" r="12" fill="#922b21"/>
+  <rect x="320" y="420" width="160" height="200" rx="20" fill="#f5f0e6" stroke="#2d3a4a" stroke-width="8"/>
+  <line x1="320" y1="470" x2="480" y2="470" stroke="#e74c3c" stroke-width="16"/>
+  <line x1="320" y1="530" x2="480" y2="530" stroke="#e74c3c" stroke-width="16"/>
+  <line x1="320" y1="590" x2="480" y2="590" stroke="#e74c3c" stroke-width="16"/>
+  <line x1="280" y1="450" x2="220" y2="520" stroke="#2d3a4a" stroke-width="10" stroke-linecap="round"/>
+  <line x1="520" y1="450" x2="580" y2="520" stroke="#2d3a4a" stroke-width="10" stroke-linecap="round"/>
+  <line x1="350" y1="620" x2="310" y2="760" stroke="#2d3a4a" stroke-width="10" stroke-linecap="round"/>
+  <line x1="450" y1="620" x2="490" y2="760" stroke="#2d3a4a" stroke-width="10" stroke-linecap="round"/>
+  <text x="400" y="860" text-anchor="middle" font-family="system-ui,sans-serif" font-size="72" font-weight="800" fill="#2d3a4a">HANGMAN</text>
+  <text x="400" y="120" text-anchor="middle" font-family="system-ui,sans-serif" font-size="48" font-weight="700" fill="#27ae60">_ _ _ _ _</text>
+</svg>

@@ -1,11 +1,49 @@
-import { polar, winnerIndex } from "@/lib/wheel-math";
+import { memo, useEffect, useMemo, useState } from "react";
+import { polar, wheelSliceFontSize, wheelSlicePath, winnerIndex } from "@/lib/wheel-math";
+import { estimateLabelEm, fitWheelLabel, type LabelMeasure } from "@/lib/wheel-label-fit";
 import type { SlicePaint } from "@/lib/team-colors";
 
 export type WheelSlice = {
   name: string;
 } & SlicePaint;
 
-export function NameWheel({
+const LABEL_FONT = "Fredoka, Trebuchet MS, sans-serif";
+
+function makeMeasure(): LabelMeasure {
+  if (typeof document === "undefined") return estimateLabelEm;
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return estimateLabelEm;
+  ctx.font = `800 100px ${LABEL_FONT}`;
+  const cache = new Map<string, number>();
+  return (text) => {
+    let em = cache.get(text);
+    if (em == null) {
+      em = ctx.measureText(text).width / 100;
+      cache.set(text, em);
+    }
+    return em;
+  };
+}
+
+/** Bumps when web fonts finish loading so labels are re-measured with Fredoka. */
+function useFontsVersion() {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+    if (!fonts) return;
+    let live = true;
+    const bump = () => live && setVersion((v) => v + 1);
+    void fonts.ready.then(bump);
+    fonts.addEventListener("loadingdone", bump);
+    return () => {
+      live = false;
+      fonts.removeEventListener("loadingdone", bump);
+    };
+  }, []);
+  return version;
+}
+
+export const NameWheel = memo(function NameWheel({
   slices,
   angle,
   clickerDeg = 0,
@@ -23,17 +61,24 @@ export function NameWheel({
   const n = Math.max(1, slices.length);
   const step = 360 / n;
   const hot = winnerIndex(angle, n);
-  const fontSize = n > 14 ? 16 : n > 10 ? 19 : n > 6 ? 22 : 25;
+  const strokeWidth = n > 20 ? 4 : 5.5;
+  const fontsVersion = useFontsVersion();
+  const namesKey = slices.map((s) => s.name).join("\u0000");
+  const labels = useMemo(() => {
+    const measure = makeMeasure();
+    const maxFont = wheelSliceFontSize(n);
+    return namesKey
+      .split("\u0000")
+      .map((name) => (name ? fitWheelLabel(name, n, maxFont, measure, strokeWidth) : null));
+  }, [namesKey, n, strokeWidth, fontsVersion]);
 
   const paths = slices.map((slice, i) => {
     const start = i * step;
-    const [x1, y1] = polar(200, 200, 198, start);
-    const [x2, y2] = polar(200, 200, 198, start + step);
     const mid = start + step / 2;
     const [hx, hy] = polar(200, 200, 168, mid);
     return {
       ...slice,
-      d: `M200 200 L${x1} ${y1} A198 198 0 ${step > 180 ? 1 : 0} 1 ${x2} ${y2} Z`,
+      d: wheelSlicePath(start, step),
       mid,
       hx,
       hy,
@@ -91,7 +136,9 @@ export function NameWheel({
                   </radialGradient>
                 ) : null}
               </defs>
-              {paths.map((s, i) => (
+              {paths.map((s, i) => {
+                const label = labels[i];
+                return (
                 <g key={`slice-${i}`}>
                   <path
                     d={s.d}
@@ -107,28 +154,42 @@ export function NameWheel({
                       stroke="none"
                     />
                   ) : null}
-                  {s.name ? (
+                  {label ? (
                     <text
                       className={namesVisible ? "wheel-slice-name" : "wheel-slice-name is-hidden"}
                       x="200"
                       y="200"
                       fill={s.ink}
                       stroke={s.stroke}
-                      strokeWidth="5.5"
+                      strokeWidth={strokeWidth}
                       strokeLinejoin="round"
                       paintOrder="stroke"
-                      fontSize={fontSize}
+                      fontSize={label.fontSize}
                       fontWeight="800"
-                      fontFamily="Fredoka, Trebuchet MS, sans-serif"
+                      fontFamily={LABEL_FONT}
                       textAnchor="end"
                       dominantBaseline="middle"
                       transform={`rotate(${s.mid - 90} 200 200) translate(176 0)`}
+                      {...(label.squeezeTo != null
+                        ? { textLength: label.squeezeTo, lengthAdjust: "spacingAndGlyphs" }
+                        : {})}
                     >
-                      {s.name.length > 12 ? `${s.name.slice(0, 11)}…` : s.name}
+                      {label.lines.length === 1
+                        ? label.lines[0]
+                        : label.lines.map((line, li) => (
+                            <tspan
+                              key={li}
+                              x="200"
+                              dy={`${li === 0 ? (-(label.lines.length - 1) * label.lineHeight) / 2 : label.lineHeight}em`}
+                            >
+                              {line}
+                            </tspan>
+                          ))}
                     </text>
                   ) : null}
                 </g>
-              ))}
+                );
+              })}
             </svg>
             <div className="wheel-glass" />
           </div>
@@ -204,4 +265,4 @@ export function NameWheel({
       </div>
     </div>
   );
-}
+});

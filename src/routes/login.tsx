@@ -1,8 +1,9 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { VocabLabLogo } from "@/components/VocabLabLogo";
 import { beginTeacherSession } from "@/lib/teacher-session";
-import { loginFn } from "@/lib/api/auth";
+import { getSessionFn, loginFn } from "@/lib/api/auth";
+import { setLessonCacheOwner } from "@/lib/lesson-cache-scope";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -30,6 +31,16 @@ function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    void getSessionFn().then((teacher) => {
+      if (teacher) {
+        setLessonCacheOwner(teacher.id);
+        beginTeacherSession();
+        navigate({ to: "/home" });
+      }
+    });
+  }, [navigate]);
+
   return (
     <div className="vocablab-login-shell">
       <div className="vocablab-login-panel">
@@ -48,12 +59,13 @@ function LoginPage() {
             setError(null);
             void (async () => {
               try {
-                await loginFn({ data: { email, password } });
+                const teacher = await loginFn({ data: { email, password } });
+                setLessonCacheOwner(teacher.id);
                 beginTeacherSession();
                 navigate({ to: "/home" });
               } catch (err) {
                 console.error(err);
-                setError("Invalid email or password");
+                setError("Invalid login or password");
               } finally {
                 setBusy(false);
               }
@@ -63,13 +75,16 @@ function LoginPage() {
         >
           <div>
             <label htmlFor="email" className="mb-1.5 ml-1 block text-sm font-medium">
-              Email
+              Email or username
             </label>
             <input
               id="email"
               name="email"
-              type="email"
+              type="text"
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               className="w-full rounded-xl bg-background px-4 py-2.5 text-sm ring-1 ring-input transition-shadow focus:outline-none focus:ring-2 focus:ring-ring"
             />

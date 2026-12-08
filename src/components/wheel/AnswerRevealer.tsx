@@ -28,14 +28,18 @@ export function AnswerRevealer({
 
   if (unlocked) {
     return (
-      <p
-        className="vocablab-result-copy vocablab-result-answer vocablab-answer-mask vocablab-answer-unlocked vocablab-result-pair font-kids font-semibold leading-[1.12] tracking-tight"
-        style={{ color: accent }}
-        aria-live="polite"
-      >
-        <LangFlag lang={answerLang} />
-        <span>{shown}</span>
-      </p>
+      <div className="vocablab-answer-reveal-burst">
+        <span className="vocablab-answer-reveal-ring" aria-hidden="true" />
+        <span className="vocablab-answer-reveal-sparks" aria-hidden="true" />
+        <p
+          className="vocablab-result-copy vocablab-result-answer vocablab-answer-mask vocablab-answer-unlocked vocablab-result-pair font-kids font-semibold leading-[1.12] tracking-tight"
+          style={{ color: accent }}
+          aria-live="polite"
+        >
+          <LangFlag lang={answerLang} />
+          <span className="vocablab-answer-text">{shown}</span>
+        </p>
+      </div>
     );
   }
 
@@ -52,14 +56,16 @@ export function AnswerRevealer({
         aria-hidden="true"
       >
         <LangFlag lang={answerLang} />
-        <span className="vocablab-answer-dots">{shown}</span>
+        <span className="vocablab-answer-dots-wrap">
+          <span className="vocablab-answer-dots">{shown}</span>
+          <span
+            className="vocablab-reveal-cue font-kids font-semibold tracking-tight"
+            style={{ color: accent }}
+          >
+            reveal
+          </span>
+        </span>
       </p>
-      <span
-        className="vocablab-reveal-cue font-kids font-semibold tracking-tight"
-        style={{ color: accent }}
-      >
-        reveal
-      </span>
     </button>
   );
 }

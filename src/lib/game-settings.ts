@@ -1,3 +1,9 @@
+import { DEFAULT_HANGMAN_SETTINGS } from "./hangman-settings.ts";
+import {
+  hangmanEffectiveMaxWrong,
+  normaliseHangmanGallowsStyle,
+  type HangmanGallowsStyle,
+} from "./hangman-gallows-visual.ts";
 import {
   DEFAULT_WHEEL_GAME_MODE,
   isWheelGameModeId,
@@ -30,7 +36,19 @@ export type WheelSettings = {
   bufferSeconds: number;
   /** Time bank: fixed seconds removed on Skip (0 = no Skip penalty). */
   skipPenaltySeconds: number;
+  /** How long the name wheel takes to stop (seconds). */
+  spinSeconds: number;
   askDirection: AskDirection;
+  /** Hangman mode — max wrong guesses before the round is lost. */
+  maxWrongGuesses: number;
+  /** Hangman mode — base points for a solved word. */
+  basePoints: number;
+  /** Hangman mode — points subtracted per wrong letter. */
+  penaltyPerWrong: number;
+  /** Hangman — quick (2 strikes) vs classic step-by-step gallows. */
+  hangmanGallowsStyle: HangmanGallowsStyle;
+  /** When true, a student leaves the wheel after they are chosen (class must all answer). */
+  removeFromWheelAfterTurn: boolean;
 };
 
 export const DEFAULT_WHEEL_SETTINGS: WheelSettings = {
@@ -43,7 +61,13 @@ export const DEFAULT_WHEEL_SETTINGS: WheelSettings = {
   secondsPerTeam: 90,
   bufferSeconds: 10,
   skipPenaltySeconds: 0,
+  spinSeconds: 4,
   askDirection: "random",
+  maxWrongGuesses: DEFAULT_HANGMAN_SETTINGS.maxWrongGuesses,
+  basePoints: DEFAULT_HANGMAN_SETTINGS.basePoints,
+  penaltyPerWrong: DEFAULT_HANGMAN_SETTINGS.penaltyPerWrong,
+  hangmanGallowsStyle: "classic",
+  removeFromWheelAfterTurn: false,
 };
 
 export function loadWheelSettings(): WheelSettings {
@@ -99,7 +123,32 @@ export function loadWheelSettings(): WheelSettings {
         0,
         120,
       ),
+      spinSeconds: clamp(
+        Number(parsed.spinSeconds) || DEFAULT_WHEEL_SETTINGS.spinSeconds,
+        2,
+        12,
+      ),
       askDirection,
+      maxWrongGuesses: clamp(
+        Number(parsed.maxWrongGuesses) || DEFAULT_WHEEL_SETTINGS.maxWrongGuesses,
+        3,
+        12,
+      ),
+      basePoints: clamp(
+        Number(parsed.basePoints) || DEFAULT_WHEEL_SETTINGS.basePoints,
+        1,
+        20,
+      ),
+      penaltyPerWrong: clamp(
+        Number(parsed.penaltyPerWrong) || DEFAULT_WHEEL_SETTINGS.penaltyPerWrong,
+        0,
+        10,
+      ),
+      hangmanGallowsStyle: normaliseHangmanGallowsStyle(parsed.hangmanGallowsStyle),
+      removeFromWheelAfterTurn:
+        typeof parsed.removeFromWheelAfterTurn === "boolean"
+          ? parsed.removeFromWheelAfterTurn
+          : DEFAULT_WHEEL_SETTINGS.removeFromWheelAfterTurn,
     };
   } catch {
     return DEFAULT_WHEEL_SETTINGS;
@@ -212,6 +261,7 @@ export type StandardModeSettings = {
   pointsCorrect: number;
   pointsRevealed: number;
   pointsSkip: number;
+  removeFromWheelAfterTurn: boolean;
 };
 
 export type TimeModeSettings = {
@@ -222,11 +272,24 @@ export type TimeModeSettings = {
   bufferSeconds: number;
   /** Seconds removed from the bank on Skip (0 = free Skip). */
   skipPenaltySeconds: number;
+  removeFromWheelAfterTurn: boolean;
+};
+
+export type HangmanModeSettings = {
+  askDirection: AskDirection;
+  scoreToWin: number;
+  maxWrongGuesses: number;
+  basePoints: number;
+  penaltyPerWrong: number;
+  hangmanGallowsStyle: HangmanGallowsStyle;
+  removeFromWheelAfterTurn: boolean;
 };
 
 export type WheelModeSettingsStore = {
   basic: StandardModeSettings;
+  round: StandardModeSettings;
   time: TimeModeSettings;
+  hangman: HangmanModeSettings;
 };
 
 export const DEFAULT_MODE_SETTINGS: WheelModeSettingsStore = {
@@ -236,12 +299,31 @@ export const DEFAULT_MODE_SETTINGS: WheelModeSettingsStore = {
     pointsCorrect: DEFAULT_WHEEL_SETTINGS.pointsCorrect,
     pointsRevealed: DEFAULT_WHEEL_SETTINGS.pointsRevealed,
     pointsSkip: DEFAULT_WHEEL_SETTINGS.pointsSkip,
+    removeFromWheelAfterTurn: false,
+  },
+  round: {
+    askDirection: DEFAULT_WHEEL_SETTINGS.askDirection,
+    scoreToWin: DEFAULT_WHEEL_SETTINGS.scoreToWin,
+    pointsCorrect: DEFAULT_WHEEL_SETTINGS.pointsCorrect,
+    pointsRevealed: DEFAULT_WHEEL_SETTINGS.pointsRevealed,
+    pointsSkip: DEFAULT_WHEEL_SETTINGS.pointsSkip,
+    removeFromWheelAfterTurn: true,
   },
   time: {
     askDirection: DEFAULT_WHEEL_SETTINGS.askDirection,
     secondsPerTeam: DEFAULT_WHEEL_SETTINGS.secondsPerTeam,
     bufferSeconds: DEFAULT_WHEEL_SETTINGS.bufferSeconds,
     skipPenaltySeconds: DEFAULT_WHEEL_SETTINGS.skipPenaltySeconds,
+    removeFromWheelAfterTurn: false,
+  },
+  hangman: {
+    askDirection: DEFAULT_HANGMAN_SETTINGS.askDirection,
+    scoreToWin: DEFAULT_HANGMAN_SETTINGS.scoreToWin,
+    maxWrongGuesses: DEFAULT_HANGMAN_SETTINGS.maxWrongGuesses,
+    basePoints: DEFAULT_HANGMAN_SETTINGS.basePoints,
+    penaltyPerWrong: DEFAULT_HANGMAN_SETTINGS.penaltyPerWrong,
+    hangmanGallowsStyle: "classic",
+    removeFromWheelAfterTurn: false,
   },
 };
 
@@ -251,54 +333,55 @@ export function loadModeSettings(): WheelModeSettingsStore {
     const raw = localStorage.getItem(MODE_SETTINGS_KEY);
     if (!raw) {
       const s = loadWheelSettings();
+      const standard = {
+        askDirection: s.askDirection,
+        scoreToWin: s.scoreToWin,
+        pointsCorrect: s.pointsCorrect,
+        pointsRevealed: s.pointsRevealed,
+        pointsSkip: s.pointsSkip,
+      };
       return {
-        basic: {
-          askDirection: s.askDirection,
-          scoreToWin: s.scoreToWin,
-          pointsCorrect: s.pointsCorrect,
-          pointsRevealed: s.pointsRevealed,
-          pointsSkip: s.pointsSkip,
-        },
+        basic: { ...standard, removeFromWheelAfterTurn: false },
+        round: { ...standard, removeFromWheelAfterTurn: true },
         time: {
           askDirection: s.askDirection,
           secondsPerTeam: s.secondsPerTeam,
           bufferSeconds: s.bufferSeconds,
           skipPenaltySeconds: s.skipPenaltySeconds,
+          removeFromWheelAfterTurn: false,
         },
+        hangman: { ...DEFAULT_MODE_SETTINGS.hangman },
       };
     }
     const parsed = JSON.parse(raw) as Partial<WheelModeSettingsStore>;
+    const readStandard = (
+      source: Partial<StandardModeSettings> | undefined,
+      fallback: StandardModeSettings,
+    ): StandardModeSettings => ({
+      askDirection:
+        source?.askDirection === "french" || source?.askDirection === "english"
+          ? source.askDirection
+          : fallback.askDirection,
+      scoreToWin: clamp(Number(source?.scoreToWin) || fallback.scoreToWin, 5, 200),
+      pointsCorrect: clamp(Number(source?.pointsCorrect) || fallback.pointsCorrect, 1, 20),
+      pointsRevealed: clamp(
+        typeof source?.pointsRevealed === "number" ? source.pointsRevealed : fallback.pointsRevealed,
+        0,
+        20,
+      ),
+      pointsSkip: clamp(
+        typeof source?.pointsSkip === "number" ? source.pointsSkip : fallback.pointsSkip,
+        0,
+        20,
+      ),
+      removeFromWheelAfterTurn:
+        typeof source?.removeFromWheelAfterTurn === "boolean"
+          ? source.removeFromWheelAfterTurn
+          : fallback.removeFromWheelAfterTurn,
+    });
     return {
-      basic: {
-        askDirection:
-          parsed.basic?.askDirection === "french" || parsed.basic?.askDirection === "english"
-            ? parsed.basic.askDirection
-            : DEFAULT_MODE_SETTINGS.basic.askDirection,
-        scoreToWin: clamp(
-          Number(parsed.basic?.scoreToWin) || DEFAULT_MODE_SETTINGS.basic.scoreToWin,
-          5,
-          200,
-        ),
-        pointsCorrect: clamp(
-          Number(parsed.basic?.pointsCorrect) || DEFAULT_MODE_SETTINGS.basic.pointsCorrect,
-          1,
-          20,
-        ),
-        pointsRevealed: clamp(
-          typeof parsed.basic?.pointsRevealed === "number"
-            ? parsed.basic.pointsRevealed
-            : DEFAULT_MODE_SETTINGS.basic.pointsRevealed,
-          0,
-          20,
-        ),
-        pointsSkip: clamp(
-          typeof parsed.basic?.pointsSkip === "number"
-            ? parsed.basic.pointsSkip
-            : DEFAULT_MODE_SETTINGS.basic.pointsSkip,
-          0,
-          20,
-        ),
-      },
+      basic: readStandard(parsed.basic, DEFAULT_MODE_SETTINGS.basic),
+      round: readStandard(parsed.round ?? parsed.basic, DEFAULT_MODE_SETTINGS.round),
       time: {
         askDirection:
           parsed.time?.askDirection === "french" || parsed.time?.askDirection === "english"
@@ -321,6 +404,47 @@ export function loadModeSettings(): WheelModeSettingsStore {
           0,
           120,
         ),
+        removeFromWheelAfterTurn:
+          typeof parsed.time?.removeFromWheelAfterTurn === "boolean"
+            ? parsed.time.removeFromWheelAfterTurn
+            : DEFAULT_MODE_SETTINGS.time.removeFromWheelAfterTurn,
+      },
+      hangman: {
+        askDirection:
+          parsed.hangman?.askDirection === "french" || parsed.hangman?.askDirection === "english"
+            ? parsed.hangman.askDirection
+            : parsed.hangman?.askDirection === "random"
+              ? "random"
+              : DEFAULT_MODE_SETTINGS.hangman.askDirection,
+        scoreToWin: clamp(
+          Number(parsed.hangman?.scoreToWin) || DEFAULT_MODE_SETTINGS.hangman.scoreToWin,
+          5,
+          200,
+        ),
+        maxWrongGuesses: clamp(
+          Number(parsed.hangman?.maxWrongGuesses) ||
+            DEFAULT_MODE_SETTINGS.hangman.maxWrongGuesses,
+          3,
+          12,
+        ),
+        basePoints: clamp(
+          Number(parsed.hangman?.basePoints) || DEFAULT_MODE_SETTINGS.hangman.basePoints,
+          1,
+          20,
+        ),
+        penaltyPerWrong: clamp(
+          Number(parsed.hangman?.penaltyPerWrong) ||
+            DEFAULT_MODE_SETTINGS.hangman.penaltyPerWrong,
+          0,
+          10,
+        ),
+        hangmanGallowsStyle: normaliseHangmanGallowsStyle(
+          parsed.hangman?.hangmanGallowsStyle ?? DEFAULT_MODE_SETTINGS.hangman.hangmanGallowsStyle,
+        ),
+        removeFromWheelAfterTurn:
+          typeof parsed.hangman?.removeFromWheelAfterTurn === "boolean"
+            ? parsed.hangman.removeFromWheelAfterTurn
+            : DEFAULT_MODE_SETTINGS.hangman.removeFromWheelAfterTurn,
       },
     };
   } catch {
@@ -344,7 +468,29 @@ export function applyModeSettingsToDraft<T extends {
   secondsPerTeam: number;
   bufferSeconds: number;
   skipPenaltySeconds: number;
+  maxWrongGuesses: number;
+  basePoints: number;
+  penaltyPerWrong: number;
+  hangmanGallowsStyle: HangmanGallowsStyle;
+  removeFromWheelAfterTurn: boolean;
 }>(draft: T, modeId: WheelGameModeId, store: WheelModeSettingsStore): T {
+  if (modeId === "hangman") {
+    const hangmanGallowsStyle = store.hangman.hangmanGallowsStyle;
+    return {
+      ...draft,
+      gameMode: "hangman",
+      askDirection: store.hangman.askDirection,
+      scoreToWin: store.hangman.scoreToWin,
+      maxWrongGuesses: hangmanEffectiveMaxWrong(
+        hangmanGallowsStyle,
+        store.hangman.maxWrongGuesses,
+      ),
+      basePoints: store.hangman.basePoints,
+      penaltyPerWrong: store.hangman.penaltyPerWrong,
+      hangmanGallowsStyle,
+      removeFromWheelAfterTurn: store.hangman.removeFromWheelAfterTurn,
+    };
+  }
   if (modeId === "time") {
     return {
       ...draft,
@@ -353,6 +499,19 @@ export function applyModeSettingsToDraft<T extends {
       secondsPerTeam: store.time.secondsPerTeam,
       bufferSeconds: store.time.bufferSeconds,
       skipPenaltySeconds: store.time.skipPenaltySeconds,
+      removeFromWheelAfterTurn: store.time.removeFromWheelAfterTurn,
+    };
+  }
+  if (modeId === "round") {
+    return {
+      ...draft,
+      gameMode: "round",
+      askDirection: store.round.askDirection,
+      scoreToWin: store.round.scoreToWin,
+      pointsCorrect: store.round.pointsCorrect,
+      pointsRevealed: store.round.pointsRevealed,
+      pointsSkip: store.round.pointsSkip,
+      removeFromWheelAfterTurn: store.round.removeFromWheelAfterTurn,
     };
   }
   return {
@@ -363,6 +522,7 @@ export function applyModeSettingsToDraft<T extends {
     pointsCorrect: store.basic.pointsCorrect,
     pointsRevealed: store.basic.pointsRevealed,
     pointsSkip: store.basic.pointsSkip,
+    removeFromWheelAfterTurn: store.basic.removeFromWheelAfterTurn,
   };
 }
 

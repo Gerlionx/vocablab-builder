@@ -7,24 +7,33 @@ export const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS ?? 60 
 
 export type TeacherRow = {
   id: string;
-  email: string;
+  email: string | null;
+  username: string | null;
   display_name: string;
 };
 
 export type PublicTeacher = {
   id: string;
-  email: string;
+  email: string | null;
+  username: string | null;
   displayName: string;
 };
 
-function toPublic(row: TeacherRow): PublicTeacher {
-  return { id: row.id, email: row.email, displayName: row.display_name };
+export function toPublicTeacher(row: TeacherRow): PublicTeacher {
+  return {
+    id: row.id,
+    email: row.email,
+    username: row.username,
+    displayName: row.display_name,
+  };
 }
 
 function cookieOpts(maxAge: number) {
+  const appUrl = process.env.APP_URL ?? "";
+  const secure = appUrl.startsWith("https://");
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure,
     sameSite: "lax" as const,
     path: "/",
     maxAge,
@@ -57,7 +66,7 @@ export async function getTeacherFromSession(): Promise<PublicTeacher | null> {
   if (!token) return null;
   const tokenHash = sha256Token(token);
   const rows = await sql<TeacherRow[]>`
-    SELECT t.id, t.email, t.display_name
+    SELECT t.id, t.email, t.username, t.display_name
     FROM teacher_sessions s
     JOIN teachers t ON t.id = s.teacher_id
     WHERE s.token_hash = ${tokenHash}
@@ -76,7 +85,7 @@ export async function getTeacherFromSession(): Promise<PublicTeacher | null> {
     WHERE token_hash = ${tokenHash}
   `;
   setCookie(SESSION_COOKIE, token, cookieOpts(SESSION_TTL_SECONDS));
-  return toPublic(row);
+  return toPublicTeacher(row);
 }
 
 export async function requireTeacher(): Promise<PublicTeacher> {

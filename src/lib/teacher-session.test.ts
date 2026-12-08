@@ -8,6 +8,7 @@ import {
   isPublicPath,
   isTeacherIdleExpired,
   isTeacherSessionActive,
+  logOutTeacherSession,
   readSessionNames,
   readSessionRoster,
   readWheelMatch,
@@ -18,6 +19,7 @@ import {
   type WheelMatchSession,
 } from "./teacher-session.ts";
 import { DEMO_NAMES, USE_DEMO_NAMES } from "./vocab-data.ts";
+import { lessonCacheOwner, setLessonCacheOwner } from "./lesson-cache-scope.ts";
 
 function memoryStorage() {
   const map = new Map<string, string>();
@@ -101,11 +103,11 @@ describe("teacher session", () => {
     writeSessionNames("Ada\nBob");
     writeSessionRoster([["Ada"], ["Bob"], []]);
     assert.equal(readSessionNames(), "Ada\nBob");
-    assert.deepEqual(readSessionRoster(), [["Ada"], ["Bob"], []]);
+    assert.deepEqual(readSessionRoster(), [["Ada"], ["Bob"], [], [], [], []]);
     endTeacherSession();
     assert.equal(isTeacherSessionActive(), false);
     assert.equal(readSessionNames(), "");
-    assert.deepEqual(readSessionRoster(), [[], [], []]);
+    assert.deepEqual(readSessionRoster(), [[], [], [], [], [], []]);
   });
 
   it("round-trips a wheel match and clears it", () => {
@@ -120,7 +122,7 @@ describe("teacher session", () => {
     const loaded = readWheelMatch();
     assert.ok(loaded);
     assert.equal(loaded.started, true);
-    assert.deepEqual(loaded.scores, [3, 1, 0]);
+    assert.deepEqual(loaded.scores, [3, 1, 0, 0, 0, 0]);
     assert.deepEqual(loaded.usedWordIds, ["w1", "w2"]);
     assert.equal(loaded.winner, 0);
     assert.equal(loaded.soloPodium?.[0]?.id, "Ada");
@@ -155,5 +157,14 @@ describe("teacher session", () => {
     sessionStorage.setItem("vocablab.teacher.activity", String(past));
     assert.equal(isTeacherIdleExpired(), true);
     assert.equal(isTeacherSessionActive(), false);
+  });
+
+  it("keeps the shared lesson-cache owner when one tab goes idle, clears it on log out", () => {
+    setLessonCacheOwner("teacher-a");
+    beginTeacherSession();
+    endTeacherSession();
+    assert.equal(lessonCacheOwner(), "teacher-a");
+    logOutTeacherSession();
+    assert.equal(lessonCacheOwner(), null);
   });
 });

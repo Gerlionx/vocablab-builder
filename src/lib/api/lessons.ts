@@ -36,7 +36,13 @@ function rowToLesson(row: LessonRow): WheelLesson {
     topics: f.topics ?? [],
     difficulties: f.difficulties ?? [],
     excludedWordIds: row.excluded_word_ids ?? [],
-    gameMode: (row.game_mode === "time" ? "time" : "basic") as WheelGameModeId,
+    gameMode: (row.game_mode === "hangman"
+      ? "hangman"
+      : row.game_mode === "time"
+        ? "time"
+        : row.game_mode === "round"
+          ? "round"
+          : "basic") as WheelGameModeId,
     askDirection: (["french", "english", "random"].includes(row.ask_direction)
       ? row.ask_direction
       : "random") as AskDirection,
@@ -48,6 +54,11 @@ function rowToLesson(row: LessonRow): WheelLesson {
     secondsPerTeam: row.seconds_per_team ?? 120,
     bufferSeconds: typeof extra.bufferSeconds === "number" ? extra.bufferSeconds : 15,
     skipPenaltySeconds: typeof extra.skipPenaltySeconds === "number" ? extra.skipPenaltySeconds : 0,
+    maxWrongGuesses:
+      typeof extra.maxWrongGuesses === "number" ? extra.maxWrongGuesses : undefined,
+    basePoints: typeof extra.basePoints === "number" ? extra.basePoints : undefined,
+    penaltyPerWrong:
+      typeof extra.penaltyPerWrong === "number" ? extra.penaltyPerWrong : undefined,
   };
 }
 
@@ -66,7 +77,7 @@ export const listLessonsFn = createServerFn({ method: "GET" }).handler(async () 
 const lessonSchema = z.object({
   id: z.string().uuid().optional(),
   title: z.string().min(1).max(200),
-  gameMode: z.enum(["basic", "time"]).default("basic"),
+  gameMode: z.enum(["basic", "round", "time", "hangman"]).default("basic"),
   years: z.array(z.string()).default([]),
   terms: z.array(z.string()).default([]),
   topics: z.array(z.string()).default([]),
@@ -81,6 +92,9 @@ const lessonSchema = z.object({
   secondsPerTeam: z.number().int().default(120),
   bufferSeconds: z.number().default(15),
   skipPenaltySeconds: z.number().default(0),
+  maxWrongGuesses: z.number().int().optional(),
+  basePoints: z.number().optional(),
+  penaltyPerWrong: z.number().optional(),
 });
 
 export const upsertLessonFn = createServerFn({ method: "POST" })
@@ -100,6 +114,9 @@ export const upsertLessonFn = createServerFn({ method: "POST" })
       pointsSkip: data.pointsSkip,
       bufferSeconds: data.bufferSeconds,
       skipPenaltySeconds: data.skipPenaltySeconds,
+      ...(data.maxWrongGuesses != null ? { maxWrongGuesses: data.maxWrongGuesses } : {}),
+      ...(data.basePoints != null ? { basePoints: data.basePoints } : {}),
+      ...(data.penaltyPerWrong != null ? { penaltyPerWrong: data.penaltyPerWrong } : {}),
     };
     if (data.id) {
       const rows = await sql<LessonRow[]>`

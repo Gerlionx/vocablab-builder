@@ -9,7 +9,14 @@
  */
 
 import { coulombDecel, frictionMultiplier } from "@/lib/wheel-friction";
-import { clickerContactDeg, clickerSweepDeg, pegIndex } from "@/lib/wheel-math";
+import {
+  clickerContactDeg,
+  clickerSweepDeg,
+  pegIndex,
+  spinPlanForDuration,
+  spinSample,
+  type SpinPlan,
+} from "@/lib/wheel-math";
 
 const TWO_PI = Math.PI * 2;
 const FRICTION_LEVEL = 3;
@@ -22,7 +29,8 @@ const COULOMB_SCALE = 0.28;
 /** Peg is past the tip. After this, the wheel must not roll back. */
 const PASSED_DEG = 0.7;
 const IDLE_OMEGA = 0.11;
-const TICK_MAX_PER_FRAME = 8;
+/** Audio layer rate-limits knocks; keep physics hits honest but cap burst per frame. */
+const CLICK_HIT_MAX_PER_FRAME = 2;
 
 function wrapRad(a: number) {
   return ((a % TWO_PI) + TWO_PI) % TWO_PI;
@@ -36,7 +44,8 @@ export type WheelPhysicsFrame = {
 
 export type WheelPhysicsHandlers = {
   onFrame: (frame: WheelPhysicsFrame) => void;
-  onPegs: (crossed: number, speed: number, dt: number) => void;
+  /** Fires when the needle tip kisses a peg; fractions are 0–1 through the frame. */
+  onClickerHits: (hitFractions: number[], speed: number, dt: number) => void;
   onRest: (angleDeg: number) => void;
 };
 
@@ -57,6 +66,9 @@ export class WheelPhysics {
   /** Mid-spin hold while Setup is open — keeps angle and remaining speed. */
   private suspended = false;
   private savedOmega = 0;
+  /** Timed spin with a fair random landing and enough full turns. */
+  private guided: { startAngle: number; plan: SpinPlan; startMs: number } | null = null;
+  private guidedPausedMs = 0;
 
   constructor(pegCount: number, handlers: WheelPhysicsHandlers) {
     this.pegCount = Math.max(1, pegCount);
@@ -98,7 +110,11 @@ export class WheelPhysics {
       return;
     }
     this.suspended = true;
-    this.savedOmega = this.omega;
+    if (this.guided) {
+      this.guidedPausedMs = performance.now();
+    } else {
+      this.savedOmega = this.omega;
+    }
     this.omega = 0;
     this.parkClicker();
   }
@@ -108,14 +124,22 @@ export class WheelPhysics {
     if (!this.suspended) return;
     this.suspended = false;
     this.mode = "spin";
-    this.omega = this.savedOmega;
-    this.savedOmega = 0;
+    if (this.guided) {
+      const pauseFor = performance.now() - this.guidedPausedMs;
+      this.guided.startMs += pauseFor;
+      this.guidedPausedMs = 0;
+    } else {
+      this.omega = this.savedOmega;
+      this.savedOmega = 0;
+    }
     this.restNotified = false;
   }
 
   reset(deg = 0) {
     this.suspended = false;
     this.savedOmega = 0;
+    this.guided = null;
+    this.guidedPausedMs = 0;
     this.angle = wrapRad((deg * Math.PI) / 180);
     this.omega = 0;
     this.mode = "rest";
@@ -124,15 +148,18 @@ export class WheelPhysics {
     this.parkClicker();
   }
 
-  spin() {
+  spin(durationSec = 4) {
     this.suspended = false;
     this.savedOmega = 0;
+    this.guidedPausedMs = 0;
     this.mode = "spin";
     this.restNotified = false;
-    const extra = CLICK_IMPULSE_MIN + Math.random() * (CLICK_IMPULSE_MAX - CLICK_IMPULSE_MIN);
-    this.omega = extra;
     this.lastDir = 1;
+    const targetIndex = Math.floor(Math.random() * this.pegCount);
+    const plan = spinPlanForDuration(this.angleDeg, targetIndex, this.pegCount, durationSec);
+    this.guided = { startAngle: this.angleDeg, plan, startMs: performance.now() };
     this.lastPeg = pegIndex(this.angleDeg, this.pegCount);
+    this.omega = (plan.extra / plan.duration) * 1000 * (Math.PI / 180);
   }
 
   destroy() {
@@ -146,7 +173,17 @@ export class WheelPhysics {
     }
 
     const dir = this.omega > 0.02 ? 1 : this.omega < -0.02 ? -1 : this.lastDir || 1;
-    const { now, peak, hits } = clickerSweepDeg(prevDeg, this.angleDeg, this.pegCount, dir);
+    const { now, peak, hits, hitFractions } = clickerSweepDeg(
+      prevDeg,
+      this.angleDeg,
+      this.pegCount,
+      dir,
+    );
+    if (hitFractions.length > 0 && !this.suspended) {
+      const speed = Math.abs(this.omega) || (this.mode === "idle" ? IDLE_OMEGA : 0);
+      const capped = hitFractions.slice(0, CLICK_HIT_MAX_PER_FRAME);
+      this.handlers.onClickerHits(capped, speed, dt);
+    }
 
     // Tip must sit on the outside of any peg in reach — never through the centre.
     if (now !== null) {
@@ -230,6 +267,34 @@ export class WheelPhysics {
         return;
       }
 
+      if (this.guided) {
+        const { startAngle, plan, startMs } = this.guided;
+        const elapsed = now - startMs;
+        const progress = Math.min(1, elapsed / plan.duration);
+        const nextDeg = spinSample(
+          progress,
+          startAngle,
+          plan.extra,
+          plan.overshoot,
+          plan.crawl,
+        );
+        this.omega =
+          ((nextDeg - prevDeg) / Math.max(dt, 1e-4)) * (Math.PI / 180) * (progress < 1 ? 1 : 0);
+        if (this.omega > 0) this.lastDir = 1;
+        this.angle = wrapRad((nextDeg * Math.PI) / 180);
+        this.noteCrossings(dt);
+        this.stepClicker(prevDeg, dt);
+        if (progress >= 1) {
+          this.guided = null;
+          this.omega = 0;
+          this.parkClicker();
+          this.finishRest();
+        }
+        this.emit();
+        this.raf = requestAnimationFrame(this.tick);
+        return;
+      }
+
       if (this.omega > 0) this.lastDir = 1;
       else if (this.omega < 0) this.lastDir = -1;
 
@@ -277,7 +342,6 @@ export class WheelPhysics {
     if (nCross === 0) return;
     this.lastPeg = cur;
     this.crossedThisFrame = Math.abs(nCross);
-    this.handlers.onPegs(Math.min(Math.abs(nCross), TICK_MAX_PER_FRAME), Math.abs(this.omega), dt);
     if (this.mode !== "spin") return;
     const sign = this.omega >= 0 ? 1 : -1;
     const drag = Math.min(PEG_DRAG, Math.abs(this.omega) * 0.12);

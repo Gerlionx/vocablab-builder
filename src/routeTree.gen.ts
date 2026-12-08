@@ -13,15 +13,18 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountRouteImport } from './routes/account'
 import { Route as CreateRouteImport } from './routes/create'
 import { Route as GameSettingsRouteImport } from './routes/game-settings'
+import { Route as HangmanRouteImport } from './routes/hangman'
 import { Route as HomeRouteImport } from './routes/home'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SetPasswordRouteImport } from './routes/set-password'
 import { Route as VocabularyRouteImport } from './routes/vocabulary'
 import { Route as WheelRouteImport } from './routes/wheel'
 import { Route as GameSettingsIndexRouteImport } from './routes/game-settings.index'
+import { Route as GameSettingsHangmanRouteImport } from './routes/game-settings.hangman'
 import { Route as GameSettingsImagesRouteImport } from './routes/game-settings.images'
 import { Route as GameSettingsWheelRouteImport } from './routes/game-settings.wheel'
 import { Route as ApiUploadsImageIdRouteImport } from './routes/api.uploads.$imageId'
+import { Route as GameSettingsHangmanIndexRouteImport } from './routes/game-settings.hangman.index'
 import { Route as GameSettingsWheelIndexRouteImport } from './routes/game-settings.wheel.index'
 import { Route as GameSettingsWheelLessonRouteImport } from './routes/game-settings.wheel.lesson'
 
@@ -43,6 +46,11 @@ const CreateRoute = CreateRouteImport.update({
 const GameSettingsRoute = GameSettingsRouteImport.update({
   id: '/game-settings',
   path: '/game-settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HangmanRoute = HangmanRouteImport.update({
+  id: '/hangman',
+  path: '/hangman',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HomeRoute = HomeRouteImport.update({
@@ -75,6 +83,11 @@ const GameSettingsIndexRoute = GameSettingsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => GameSettingsRoute,
 } as any)
+const GameSettingsHangmanRoute = GameSettingsHangmanRouteImport.update({
+  id: '/hangman',
+  path: '/hangman',
+  getParentRoute: () => GameSettingsRoute,
+} as any)
 const GameSettingsImagesRoute = GameSettingsImagesRouteImport.update({
   id: '/images',
   path: '/images',
@@ -90,6 +103,12 @@ const ApiUploadsImageIdRoute = ApiUploadsImageIdRouteImport.update({
   path: '/api/uploads/$imageId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GameSettingsHangmanIndexRoute =
+  GameSettingsHangmanIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => GameSettingsHangmanRoute,
+  } as any)
 const GameSettingsWheelIndexRoute = GameSettingsWheelIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -106,22 +125,26 @@ export interface FileRoutesByFullPath {
   '/account': typeof AccountRoute
   '/create': typeof CreateRoute
   '/game-settings': typeof GameSettingsRouteWithChildren
+  '/hangman': typeof HangmanRoute
   '/home': typeof HomeRoute
   '/login': typeof LoginRoute
   '/set-password': typeof SetPasswordRoute
   '/vocabulary': typeof VocabularyRoute
   '/wheel': typeof WheelRoute
+  '/game-settings/hangman': typeof GameSettingsHangmanRouteWithChildren
   '/game-settings/images': typeof GameSettingsImagesRoute
   '/game-settings/wheel': typeof GameSettingsWheelRouteWithChildren
   '/game-settings/': typeof GameSettingsIndexRoute
   '/api/uploads/$imageId': typeof ApiUploadsImageIdRoute
   '/game-settings/wheel/lesson': typeof GameSettingsWheelLessonRoute
+  '/game-settings/hangman/': typeof GameSettingsHangmanIndexRoute
   '/game-settings/wheel/': typeof GameSettingsWheelIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/account': typeof AccountRoute
   '/create': typeof CreateRoute
+  '/hangman': typeof HangmanRoute
   '/home': typeof HomeRoute
   '/login': typeof LoginRoute
   '/set-password': typeof SetPasswordRoute
@@ -131,6 +154,7 @@ export interface FileRoutesByTo {
   '/game-settings': typeof GameSettingsIndexRoute
   '/api/uploads/$imageId': typeof ApiUploadsImageIdRoute
   '/game-settings/wheel/lesson': typeof GameSettingsWheelLessonRoute
+  '/game-settings/hangman': typeof GameSettingsHangmanIndexRoute
   '/game-settings/wheel': typeof GameSettingsWheelIndexRoute
 }
 export interface FileRoutesById {
@@ -139,16 +163,19 @@ export interface FileRoutesById {
   '/account': typeof AccountRoute
   '/create': typeof CreateRoute
   '/game-settings': typeof GameSettingsRouteWithChildren
+  '/hangman': typeof HangmanRoute
   '/home': typeof HomeRoute
   '/login': typeof LoginRoute
   '/set-password': typeof SetPasswordRoute
   '/vocabulary': typeof VocabularyRoute
   '/wheel': typeof WheelRoute
+  '/game-settings/hangman': typeof GameSettingsHangmanRouteWithChildren
   '/game-settings/images': typeof GameSettingsImagesRoute
   '/game-settings/wheel': typeof GameSettingsWheelRouteWithChildren
   '/game-settings/': typeof GameSettingsIndexRoute
   '/api/uploads/$imageId': typeof ApiUploadsImageIdRoute
   '/game-settings/wheel/lesson': typeof GameSettingsWheelLessonRoute
+  '/game-settings/hangman/': typeof GameSettingsHangmanIndexRoute
   '/game-settings/wheel/': typeof GameSettingsWheelIndexRoute
 }
 export interface FileRouteTypes {
@@ -158,22 +185,26 @@ export interface FileRouteTypes {
     | '/account'
     | '/create'
     | '/game-settings'
+    | '/hangman'
     | '/home'
     | '/login'
     | '/set-password'
     | '/vocabulary'
     | '/wheel'
+    | '/game-settings/hangman'
     | '/game-settings/images'
     | '/game-settings/wheel'
     | '/game-settings/'
     | '/api/uploads/$imageId'
     | '/game-settings/wheel/lesson'
+    | '/game-settings/hangman/'
     | '/game-settings/wheel/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/account'
     | '/create'
+    | '/hangman'
     | '/home'
     | '/login'
     | '/set-password'
@@ -183,6 +214,7 @@ export interface FileRouteTypes {
     | '/game-settings'
     | '/api/uploads/$imageId'
     | '/game-settings/wheel/lesson'
+    | '/game-settings/hangman'
     | '/game-settings/wheel'
   id:
     | '__root__'
@@ -190,16 +222,19 @@ export interface FileRouteTypes {
     | '/account'
     | '/create'
     | '/game-settings'
+    | '/hangman'
     | '/home'
     | '/login'
     | '/set-password'
     | '/vocabulary'
     | '/wheel'
+    | '/game-settings/hangman'
     | '/game-settings/images'
     | '/game-settings/wheel'
     | '/game-settings/'
     | '/api/uploads/$imageId'
     | '/game-settings/wheel/lesson'
+    | '/game-settings/hangman/'
     | '/game-settings/wheel/'
   fileRoutesById: FileRoutesById
 }
@@ -208,6 +243,7 @@ export interface RootRouteChildren {
   AccountRoute: typeof AccountRoute
   CreateRoute: typeof CreateRoute
   GameSettingsRoute: typeof GameSettingsRouteWithChildren
+  HangmanRoute: typeof HangmanRoute
   HomeRoute: typeof HomeRoute
   LoginRoute: typeof LoginRoute
   SetPasswordRoute: typeof SetPasswordRoute
@@ -244,6 +280,13 @@ declare module '@tanstack/react-router' {
       path: '/game-settings'
       fullPath: '/game-settings'
       preLoaderRoute: typeof GameSettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/hangman': {
+      id: '/hangman'
+      path: '/hangman'
+      fullPath: '/hangman'
+      preLoaderRoute: typeof HangmanRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/home': {
@@ -288,6 +331,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GameSettingsIndexRouteImport
       parentRoute: typeof GameSettingsRoute
     }
+    '/game-settings/hangman': {
+      id: '/game-settings/hangman'
+      path: '/hangman'
+      fullPath: '/game-settings/hangman'
+      preLoaderRoute: typeof GameSettingsHangmanRouteImport
+      parentRoute: typeof GameSettingsRoute
+    }
     '/game-settings/images': {
       id: '/game-settings/images'
       path: '/images'
@@ -309,6 +359,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiUploadsImageIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/game-settings/hangman/': {
+      id: '/game-settings/hangman/'
+      path: '/'
+      fullPath: '/game-settings/hangman/'
+      preLoaderRoute: typeof GameSettingsHangmanIndexRouteImport
+      parentRoute: typeof GameSettingsHangmanRoute
+    }
     '/game-settings/wheel/': {
       id: '/game-settings/wheel/'
       path: '/'
@@ -326,6 +383,17 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface GameSettingsHangmanRouteChildren {
+  GameSettingsHangmanIndexRoute: typeof GameSettingsHangmanIndexRoute
+}
+
+const GameSettingsHangmanRouteChildren: GameSettingsHangmanRouteChildren = {
+  GameSettingsHangmanIndexRoute: GameSettingsHangmanIndexRoute,
+}
+
+const GameSettingsHangmanRouteWithChildren =
+  GameSettingsHangmanRoute._addFileChildren(GameSettingsHangmanRouteChildren)
+
 interface GameSettingsWheelRouteChildren {
   GameSettingsWheelLessonRoute: typeof GameSettingsWheelLessonRoute
   GameSettingsWheelIndexRoute: typeof GameSettingsWheelIndexRoute
@@ -340,12 +408,14 @@ const GameSettingsWheelRouteWithChildren =
   GameSettingsWheelRoute._addFileChildren(GameSettingsWheelRouteChildren)
 
 interface GameSettingsRouteChildren {
+  GameSettingsHangmanRoute: typeof GameSettingsHangmanRouteWithChildren
   GameSettingsImagesRoute: typeof GameSettingsImagesRoute
   GameSettingsWheelRoute: typeof GameSettingsWheelRouteWithChildren
   GameSettingsIndexRoute: typeof GameSettingsIndexRoute
 }
 
 const GameSettingsRouteChildren: GameSettingsRouteChildren = {
+  GameSettingsHangmanRoute: GameSettingsHangmanRouteWithChildren,
   GameSettingsImagesRoute: GameSettingsImagesRoute,
   GameSettingsWheelRoute: GameSettingsWheelRouteWithChildren,
   GameSettingsIndexRoute: GameSettingsIndexRoute,
@@ -360,6 +430,7 @@ const rootRouteChildren: RootRouteChildren = {
   AccountRoute: AccountRoute,
   CreateRoute: CreateRoute,
   GameSettingsRoute: GameSettingsRouteWithChildren,
+  HangmanRoute: HangmanRoute,
   HomeRoute: HomeRoute,
   LoginRoute: LoginRoute,
   SetPasswordRoute: SetPasswordRoute,
